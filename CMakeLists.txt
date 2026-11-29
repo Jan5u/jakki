@@ -445,26 +445,44 @@ if(WIN32)
             OUTPUT_STRIP_TRAILING_WHITESPACE
         )
         get_filename_component(MINGW_COMPILER_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        get_filename_component(MINGW_COMPILER_PREFIX "${MINGW_COMPILER_DIR}" DIRECTORY)
         set(MINGW_RUNTIME_DLL_HINTS
             "${MINGW_COMPILER_DIR}"
-            "/usr/${MINGW_TARGET_TRIPLE}/bin"
-            "$ENV{MINGW_PREFIX}/bin"
+            "${MINGW_COMPILER_PREFIX}"
+            "/usr/${MINGW_TARGET_TRIPLE}"
         )
+        if(CMAKE_FIND_ROOT_PATH)
+            list(APPEND MINGW_RUNTIME_DLL_HINTS "${CMAKE_FIND_ROOT_PATH}")
+        endif()
+        if(DEFINED ENV{MINGW_PREFIX} AND NOT "$ENV{MINGW_PREFIX}" STREQUAL "")
+            list(APPEND MINGW_RUNTIME_DLL_HINTS
+                "$ENV{MINGW_PREFIX}"
+                "$ENV{MINGW_PREFIX}/${MINGW_TARGET_TRIPLE}"
+            )
+        endif()
+
         find_file(MINGW_WINPTHREAD_DLL
             NAMES libwinpthread-1.dll
             HINTS ${MINGW_RUNTIME_DLL_HINTS}
+            PATH_SUFFIXES bin lib
             NO_CMAKE_FIND_ROOT_PATH
             REQUIRED
         )
         find_file(MINGW_SSP_DLL
             NAMES libssp-0.dll
             HINTS ${MINGW_RUNTIME_DLL_HINTS}
+            PATH_SUFFIXES bin lib
             NO_CMAKE_FIND_ROOT_PATH
-            REQUIRED
         )
-        install(FILES
-            "${MINGW_WINPTHREAD_DLL}"
-            "${MINGW_SSP_DLL}"
+
+        set(MINGW_RUNTIME_DLLS "${MINGW_WINPTHREAD_DLL}")
+        if(MINGW_SSP_DLL)
+            list(APPEND MINGW_RUNTIME_DLLS "${MINGW_SSP_DLL}")
+        else()
+            message(STATUS "libssp-0.dll not found; skipping it in the install")
+        endif()
+
+        install(FILES ${MINGW_RUNTIME_DLLS}
             DESTINATION ${CMAKE_INSTALL_BINDIR}
         )
 
