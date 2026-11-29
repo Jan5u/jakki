@@ -1,9 +1,11 @@
 #include "video.hpp"
 
 #ifdef SDL_PLATFORM_WIN32
+#include <windows.h>
 #include <d3d11.h>
 extern "C" {
 #include <libavutil/hwcontext_d3d11va.h>
+#include <libavutil/hwcontext_d3d12va.h>
 }
 #endif
 
@@ -17,6 +19,10 @@ Uint32 Video::GetWakeupEventType() const {
 
 Video::~Video() {
     releaseDecoder();
+#ifdef SDL_PLATFORM_WIN32
+    DestroyD3D12VideoContext(d3d12_context);
+    d3d12_context = nullptr;
+#endif
 }
 
 SDL_Texture *Video::GetTexture() const {
@@ -74,6 +80,22 @@ void Video::destroyTextureCache() {
         }
     }
     m_textureCache.clear();
+#ifdef SDL_PLATFORM_WIN32
+    for (auto &entry : m_d3d12TextureCache) {
+        if (entry.texture) {
+            SDL_DestroyTexture(entry.texture);
+        }
+    }
+    m_d3d12TextureCache.clear();
+#endif
+    if (m_softwareTexture) {
+        SDL_DestroyTexture(m_softwareTexture);
+        m_softwareTexture = nullptr;
+        m_softwareWidth = 0;
+        m_softwareHeight = 0;
+        m_softwareFormat = AV_PIX_FMT_NONE;
+        m_softwareColorspace = SDL_COLORSPACE_SRGB;
+    }
     m_texture = nullptr;
 }
 
@@ -82,10 +104,17 @@ bool Video::ensureDecoder(SDL_Renderer *renderer) {
         return true;
     }
     (void)renderer;
+#ifdef SDL_PLATFORM_WIN32
+    if (!d3d12_context && !vulkan_context) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Neither D3D12 nor Vulkan video context is ready");
+        return false;
+    }
+#else
     if (!vulkan_context) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Vulkan video context is not ready");
         return false;
     }
+#endif
     m_codecContext = OpenVideoStream(m_formatContext, m_videoStreamIndex);
     if (!m_codecContext) {
         releaseDecoder();
@@ -227,7 +256,6 @@ static int addQueueFamily(VkDeviceQueueCreateInfo **pQueueCreateInfos, uint32_t 
     return 0;
 }
 
-// Use the same queue scoring algorithm as ffmpeg to make sure we get the same device configuration
 static int selectQueueFamily(VkQueueFamilyProperties *queueFamiliesProperties, uint32_t queueFamiliesCount, VkQueueFlags flags, int *queueCount) {
     uint32_t queueFamilyIndex;
     uint32_t selectedQueueFamilyIndex = queueFamiliesCount;
@@ -313,7 +341,6 @@ static int createInstance(VulkanVideoContext *context) {
         instanceExtensionsCopy[i] = instanceExtensions[i];
     }
 
-    // Get the rest of the optional extensions
     {
         uint32_t extensionCount;
         if (vkEnumerateInstanceExtensionProperties(NULL, &extensionCount, NULL) == VK_SUCCESS && extensionCount > 0) {
@@ -386,8 +413,6 @@ static void copyDeviceFeatures(VulkanDeviceFeatures *supported_features, VulkanD
     COPY_OPTIONAL_FEATURE(atomic_float_features.shaderBufferFloat32AtomicAdd);
     COPY_OPTIONAL_FEATURE(coop_matrix_features.cooperativeMatrix);
 #undef COPY_OPTIONAL_FEATURE
-
-    // timeline semaphores is required by ffmpeg
     requested_features->device_features_1_2.timelineSemaphore = 1;
 }
 
@@ -442,7 +467,6 @@ static int findPhysicalDevice(VulkanVideoContext *context) {
         }
         vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamiliesCount, queueFamiliesProperties);
 
-        // Initialize timestampValidBits for scoring in selectQueueFamily
         for (queueFamilyIndex = 0; queueFamilyIndex < queueFamiliesCount; queueFamilyIndex++) {
             queueFamiliesProperties[queueFamilyIndex].timestampValidBits = 0;
         }
@@ -464,13 +488,12 @@ static int findPhysicalDevice(VulkanVideoContext *context) {
                 if (supported) {
                     context->presentQueueFamilyIndex = queueFamilyIndex;
                     if (queueFamiliesProperties[queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-                        break; // use this queue because it can present and do graphics
+                        break;
                     }
                 }
             }
         }
         if (context->presentQueueFamilyIndex < 0 || context->graphicsQueueFamilyIndex < 0) {
-            // We can't render and present on this device
             continue;
         }
 
@@ -486,7 +509,6 @@ static int findPhysicalDevice(VulkanVideoContext *context) {
         context->decodeQueueFamilyIndex =
             selectQueueFamily(queueFamiliesProperties, queueFamiliesCount, VK_QUEUE_VIDEO_DECODE_BIT_KHR, &context->decodeQueueCount);
         if (context->transferQueueFamilyIndex < 0) {
-            // ffmpeg can fall back to the compute or graphics queues for this
             context->transferQueueFamilyIndex =
                 selectQueueFamily(queueFamiliesProperties, queueFamiliesCount, VK_QUEUE_COMPUTE_BIT, &context->transferQueueCount);
             if (context->transferQueueFamilyIndex < 0) {
@@ -496,7 +518,6 @@ static int findPhysicalDevice(VulkanVideoContext *context) {
         }
 
         if (context->transferQueueFamilyIndex < 0 || context->computeQueueFamilyIndex < 0) {
-            // This device doesn't have the queues we need for video decoding
             continue;
         }
 
@@ -599,7 +620,6 @@ static int createDevice(VulkanVideoContext *context) {
         deviceExtensionsCopy[i] = deviceExtensionNames[i];
     }
 
-    // Get the rest of the optional extensions
     {
         uint32_t extensionCount;
         if (vkEnumerateDeviceExtensionProperties(context->physicalDevice, NULL, &extensionCount, NULL) == VK_SUCCESS && extensionCount > 0) {
@@ -628,10 +648,8 @@ static int createDevice(VulkanVideoContext *context) {
         goto done;
     }
 
-    // Get the graphics queue that SDL will use
     vkGetDeviceQueue(context->device, context->graphicsQueueFamilyIndex, 0, &context->graphicsQueue);
 
-    // Create a command pool
     VkCommandPoolCreateInfo commandPoolCreateInfo;
     SDL_zero(commandPoolCreateInfo);
     commandPoolCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -696,6 +714,120 @@ VulkanVideoContext *Video::CreateVulkanVideoContext(SDL_Window *window) {
     }
     return context;
 }
+
+#ifdef SDL_PLATFORM_WIN32
+D3D12VideoContext *Video::CreateD3D12VideoContext(SDL_Renderer *renderer) {
+    if (!renderer) {
+        SDL_SetError("A renderer is required to create a D3D12 video context");
+        return nullptr;
+    }
+
+    const SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+    auto *device = reinterpret_cast<ID3D12Device *>(SDL_GetPointerProperty(props, SDL_PROP_RENDERER_D3D12_DEVICE_POINTER, nullptr));
+    auto *queue = reinterpret_cast<ID3D12CommandQueue *>(SDL_GetPointerProperty(props, SDL_PROP_RENDERER_D3D12_COMMAND_QUEUE_POINTER, nullptr));
+    if (!device || !queue) {
+        SDL_SetError("The renderer doesn't expose a D3D12 device and command queue");
+        return nullptr;
+    }
+
+    auto *context = reinterpret_cast<D3D12VideoContext *>(SDL_calloc(1, sizeof(D3D12VideoContext)));
+    if (!context) {
+        return nullptr;
+    }
+
+    device->AddRef();
+    queue->AddRef();
+    context->device = device;
+    context->commandQueue = queue;
+    return context;
+}
+
+void DestroyD3D12VideoContext(D3D12VideoContext *context) {
+    if (!context) {
+        return;
+    }
+
+    if (context->fenceEvent) {
+        CloseHandle(reinterpret_cast<HANDLE>(context->fenceEvent));
+    }
+    if (context->fence) {
+        context->fence->Release();
+    }
+    if (context->commandList) {
+        context->commandList->Release();
+    }
+    if (context->commandAllocator) {
+        context->commandAllocator->Release();
+    }
+    if (context->commandQueue) {
+        context->commandQueue->Release();
+    }
+    if (context->device) {
+        context->device->Release();
+    }
+    SDL_free(context);
+}
+
+static bool EnsureD3D12CommandResources(D3D12VideoContext *context) {
+    if (context->commandAllocator && context->commandList && context->fence && context->fenceEvent) {
+        return true;
+    }
+
+    if (!context->commandAllocator &&
+        FAILED(context->device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&context->commandAllocator)))) {
+        return false;
+    }
+    if (!context->commandList &&
+        FAILED(context->device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, context->commandAllocator, nullptr,
+                                                 IID_PPV_ARGS(&context->commandList)))) {
+        return false;
+    }
+    context->commandList->Close();
+    if (!context->fence &&
+        FAILED(context->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&context->fence)))) {
+        return false;
+    }
+    if (!context->fenceEvent) {
+        context->fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    }
+    return context->fenceEvent != nullptr;
+}
+
+static bool ExecuteD3D12Barrier(D3D12VideoContext *context, ID3D12Resource *resource,
+                                D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after,
+                                ID3D12Fence *waitFence = nullptr, uint64_t waitValue = 0) {
+    if (!EnsureD3D12CommandResources(context)) {
+        return false;
+    }
+
+    if (waitFence && waitValue > waitFence->GetCompletedValue()) {
+        context->commandQueue->Wait(waitFence, waitValue);
+    }
+
+    context->commandAllocator->Reset();
+    context->commandList->Reset(context->commandAllocator, nullptr);
+
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = resource;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    context->commandList->ResourceBarrier(1, &barrier);
+    context->commandList->Close();
+
+    ID3D12CommandList *commandLists[] = {context->commandList};
+    context->commandQueue->ExecuteCommandLists(1, commandLists);
+
+    const uint64_t value = ++context->fenceValue;
+    context->commandQueue->Signal(context->fence, value);
+    if (context->fence->GetCompletedValue() < value) {
+        context->fence->SetEventOnCompletion(value, reinterpret_cast<HANDLE>(context->fenceEvent));
+        WaitForSingleObject(reinterpret_cast<HANDLE>(context->fenceEvent), INFINITE);
+    }
+    return true;
+}
+#endif // SDL_PLATFORM_WIN32
 
 static SDL_Colorspace GetFrameColorspace(AVFrame *frame)
 {
@@ -763,6 +895,46 @@ static SDL_PropertiesID CreateVideoTextureProperties(AVFrame *frame, SDL_PixelFo
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
 
     return props;
+}
+
+static void UpdateFrameTextureGeometry(AVFrame *frame, AVCodecContext *codecContext,
+                                       int &textureWidth, int &textureHeight,
+                                       float &left, float &top, float &right, float &bottom) {
+    if (textureWidth <= 0 || textureHeight <= 0) {
+        AVHWFramesContext *frames = frame->hw_frames_ctx ? (AVHWFramesContext *)frame->hw_frames_ctx->data : nullptr;
+        if (frames) {
+            textureWidth = frames->width;
+            textureHeight = frames->height;
+        } else {
+            textureWidth = frame->width;
+            textureHeight = frame->height;
+        }
+    }
+
+    if (frame->hw_frames_ctx && frame->width > 0 && frame->height > 0) {
+        left = static_cast<float>(frame->crop_left) / frame->width;
+        top = static_cast<float>(frame->crop_top) / frame->height;
+        right = 1.0f - static_cast<float>(frame->crop_right) / frame->width;
+        bottom = 1.0f - static_cast<float>(frame->crop_bottom) / frame->height;
+    } else {
+        left = top = 0.0f;
+        right = bottom = 1.0f;
+    }
+
+    const int displayWidth = (codecContext && codecContext->width > 0) ? codecContext->width : frame->width;
+    const int displayHeight = (codecContext && codecContext->height > 0) ? codecContext->height : frame->height;
+    if (textureWidth > 0 && displayWidth > 0 && displayWidth < textureWidth) {
+        const float visibleRight = static_cast<float>(displayWidth) / static_cast<float>(textureWidth);
+        if (visibleRight < right) {
+            right = visibleRight;
+        }
+    }
+    if (textureHeight > 0 && displayHeight > 0 && displayHeight < textureHeight) {
+        const float visibleBottom = static_cast<float>(displayHeight) / static_cast<float>(textureHeight);
+        if (visibleBottom < bottom) {
+            bottom = visibleBottom;
+        }
+    }
 }
 
 static SDL_Texture *CreateVulkanVideoTexturePixFmtVulkan(VulkanVideoContext *context, AVFrame *frame, SDL_Renderer *renderer, SDL_PropertiesID props)
@@ -856,74 +1028,200 @@ bool Video::GetTextureForVulkanFrame(AVFrame *frame, SDL_Texture **texture) {
         m_textureHeight = static_cast<int>(textureHeight);
     }
 
-    if (m_textureWidth <= 0 || m_textureHeight <= 0) {
-        AVHWFramesContext *frames = frame->hw_frames_ctx ? (AVHWFramesContext *)frame->hw_frames_ctx->data : nullptr;
-        if (frames) {
-            m_textureWidth = frames->width;
-            m_textureHeight = frames->height;
-        } else {
-            m_textureWidth = frame->width;
-            m_textureHeight = frame->height;
-        }
-    }
-
-    if (frame->hw_frames_ctx && frame->width > 0 && frame->height > 0) {
-        m_visibleUvLeft = static_cast<float>(frame->crop_left) / frame->width;
-        m_visibleUvTop = static_cast<float>(frame->crop_top) / frame->height;
-        m_visibleUvRight = 1.0f - static_cast<float>(frame->crop_right) / frame->width;
-        m_visibleUvBottom = 1.0f - static_cast<float>(frame->crop_bottom) / frame->height;
-    } else {
-        m_visibleUvLeft = 0.0f;
-        m_visibleUvTop = 0.0f;
-        m_visibleUvRight = 1.0f;
-        m_visibleUvBottom = 1.0f;
-    }
-
-    const int displayWidth = (m_codecContext && m_codecContext->width > 0) ? m_codecContext->width : frame->width;
-    const int displayHeight = (m_codecContext && m_codecContext->height > 0) ? m_codecContext->height : frame->height;
-    if (m_textureWidth > 0 && displayWidth > 0 && displayWidth < m_textureWidth) {
-        const float right = static_cast<float>(displayWidth) / static_cast<float>(m_textureWidth);
-        if (right < m_visibleUvRight) {
-            m_visibleUvRight = right;
-        }
-    }
-    if (m_textureHeight > 0 && displayHeight > 0 && displayHeight < m_textureHeight) {
-        const float bottom = static_cast<float>(displayHeight) / static_cast<float>(m_textureHeight);
-        if (bottom < m_visibleUvBottom) {
-            m_visibleUvBottom = bottom;
-        }
-    }
-
+    UpdateFrameTextureGeometry(frame, m_codecContext, m_textureWidth, m_textureHeight,
+                               m_visibleUvLeft, m_visibleUvTop, m_visibleUvRight, m_visibleUvBottom);
     return true;
 }
 
-static bool SupportedPixelFormat(enum AVPixelFormat format)
-{
+#ifdef SDL_PLATFORM_WIN32
+static SDL_Texture *CreateD3D12VideoTexture(AVFrame *frame, SDL_Renderer *renderer, SDL_PropertiesID props) {
+    auto *frames = reinterpret_cast<AVHWFramesContext *>(frame->hw_frames_ctx->data);
+    auto *d3d12Frame = reinterpret_cast<AVD3D12VAFrame *>(frame->data[0]);
+    if (!d3d12Frame || !d3d12Frame->texture) {
+        SDL_SetError("The D3D12VA frame doesn't contain a texture");
+        return nullptr;
+    }
 
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, GetTextureFormat(frames->sw_format));
+    SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_D3D12_TEXTURE_POINTER, d3d12Frame->texture);
+    return SDL_CreateTextureWithProperties(renderer, props);
+}
 
-        if (format == AV_PIX_FMT_VULKAN) {
-            return true;
-        }
+bool Video::GetTextureForD3D12Frame(AVFrame *frame, SDL_Texture **texture) {
+    (void)texture;
+    auto *d3d12Frame = reinterpret_cast<AVD3D12VAFrame *>(frame->data[0]);
+    ID3D12Resource *resource = d3d12Frame ? d3d12Frame->texture : nullptr;
+    if (!resource) {
+        return false;
+    }
+    if (d3d12Frame->flags & AV_D3D12VA_FRAME_FLAG_TEXTURE_ARRAY) {
+        SDL_SetError("SDL's D3D12 renderer can't sample texture-array frames");
+        return false;
+    }
 
-    if (GetTextureFormat(format) != SDL_PIXELFORMAT_UNKNOWN) {
+    const SDL_Colorspace colorspace = GetFrameColorspace(frame);
+    float textureWidth = 0.0f;
+    float textureHeight = 0.0f;
+
+    m_texture = nullptr;
+    if (!m_willRenderFrames) {
+        m_textureWidth = 0;
+        m_textureHeight = 0;
+        UpdateFrameTextureGeometry(frame, m_codecContext, m_textureWidth, m_textureHeight,
+                                   m_visibleUvLeft, m_visibleUvTop, m_visibleUvRight, m_visibleUvBottom);
         return true;
     }
-    return false;
+    for (auto &entry : m_d3d12TextureCache) {
+        if (entry.resource != resource) {
+            continue;
+        }
+        if (entry.colorspace != colorspace) {
+            SDL_DestroyTexture(entry.texture);
+            entry.texture = nullptr;
+            entry.needsRestore = false;
+        } else {
+            m_texture = entry.texture;
+        }
+        break;
+    }
+
+    if (!m_texture) {
+        const SDL_PropertiesID props = CreateVideoTextureProperties(frame, SDL_PIXELFORMAT_UNKNOWN, SDL_TEXTUREACCESS_STATIC);
+        m_texture = CreateD3D12VideoTexture(frame, renderer, props);
+        SDL_DestroyProperties(props);
+        if (!m_texture) {
+            return false;
+        }
+
+        bool cached = false;
+        for (auto &entry : m_d3d12TextureCache) {
+            if (entry.resource == resource) {
+                entry.texture = m_texture;
+                entry.colorspace = colorspace;
+                entry.needsRestore = false;
+                cached = true;
+                break;
+            }
+        }
+        if (!cached) {
+            m_d3d12TextureCache.push_back({resource, m_texture, colorspace});
+        }
+    }
+
+    if (SDL_GetTextureSize(m_texture, &textureWidth, &textureHeight)) {
+        m_textureWidth = static_cast<int>(textureWidth);
+        m_textureHeight = static_cast<int>(textureHeight);
+    }
+    UpdateFrameTextureGeometry(frame, m_codecContext, m_textureWidth, m_textureHeight,
+                               m_visibleUvLeft, m_visibleUvTop, m_visibleUvRight, m_visibleUvBottom);
+    return true;
+}
+#endif // SDL_PLATFORM_WIN32
+
+bool Video::GetTextureForSoftwareFrame(AVFrame *frame) {
+    const auto avFormat = static_cast<AVPixelFormat>(frame->format);
+    const SDL_PixelFormat format = GetTextureFormat(avFormat);
+    if (format == SDL_PIXELFORMAT_UNKNOWN || frame->width <= 0 || frame->height <= 0) {
+        SDL_SetError("Unsupported software video frame format: %s", av_get_pix_fmt_name(avFormat));
+        return false;
+    }
+
+    const SDL_Colorspace colorspace = GetFrameColorspace(frame);
+    if (!m_softwareTexture ||
+        m_softwareWidth != frame->width ||
+        m_softwareHeight != frame->height ||
+        m_softwareFormat != avFormat ||
+        m_softwareColorspace != colorspace) {
+        if (m_softwareTexture) {
+            SDL_DestroyTexture(m_softwareTexture);
+            m_softwareTexture = nullptr;
+        }
+
+        const SDL_PropertiesID props = CreateVideoTextureProperties(frame, format, SDL_TEXTUREACCESS_STREAMING);
+        m_softwareTexture = SDL_CreateTextureWithProperties(renderer, props);
+        SDL_DestroyProperties(props);
+        if (!m_softwareTexture) {
+            return false;
+        }
+        m_softwareWidth = frame->width;
+        m_softwareHeight = frame->height;
+        m_softwareFormat = avFormat;
+        m_softwareColorspace = colorspace;
+    }
+
+    bool updated = false;
+    switch (avFormat) {
+    case AV_PIX_FMT_YUV420P:
+        updated = SDL_UpdateYUVTexture(m_softwareTexture, nullptr,
+                                       frame->data[0], frame->linesize[0],
+                                       frame->data[1], frame->linesize[1],
+                                       frame->data[2], frame->linesize[2]);
+        break;
+    case AV_PIX_FMT_NV12:
+    case AV_PIX_FMT_NV21:
+    case AV_PIX_FMT_P010:
+        updated = SDL_UpdateNVTexture(m_softwareTexture, nullptr,
+                                      frame->data[0], frame->linesize[0],
+                                      frame->data[1], frame->linesize[1]);
+        break;
+    case AV_PIX_FMT_YUYV422:
+    case AV_PIX_FMT_UYVY422:
+        updated = SDL_UpdateTexture(m_softwareTexture, nullptr, frame->data[0], frame->linesize[0]);
+        break;
+    default:
+        break;
+    }
+    if (!updated) {
+        if (!SDL_GetError()[0]) {
+            SDL_SetError("Can't upload software video frame format: %s", av_get_pix_fmt_name(avFormat));
+        }
+        return false;
+    }
+
+    m_texture = m_softwareTexture;
+    m_textureWidth = frame->width;
+    m_textureHeight = frame->height;
+    UpdateFrameTextureGeometry(frame, m_codecContext, m_textureWidth, m_textureHeight,
+                               m_visibleUvLeft, m_visibleUvTop, m_visibleUvRight, m_visibleUvBottom);
+    return true;
+}
+
+static bool SupportedPixelFormat(enum AVPixelFormat format, bool hasVulkan, bool hasD3D12)
+{
+    if (format == AV_PIX_FMT_VULKAN) {
+        return hasVulkan;
+    }
+#ifdef SDL_PLATFORM_WIN32
+    if (format == AV_PIX_FMT_D3D12) {
+        return hasD3D12;
+    }
+#else
+    (void)hasD3D12;
+#endif
+
+    return GetTextureFormat(format) != SDL_PIXELFORMAT_UNKNOWN;
 }
 
 static enum AVPixelFormat GetSupportedPixelFormat(AVCodecContext *s, const enum AVPixelFormat *pix_fmts)
 {
     const enum AVPixelFormat *p;
+    auto *video = static_cast<Video *>(s->opaque);
+    const bool hasVulkan = video && video->vulkan_context != nullptr;
+#ifdef SDL_PLATFORM_WIN32
+    const bool hasD3D12 = video && video->d3d12_context != nullptr;
+#else
+    const bool hasD3D12 = false;
+#endif
 
     for (p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(*p);
 
         if (!(desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
-            /* We support all memory formats using swscale */
+            /* Software formats are uploaded through SDL textures. */
             break;
         }
 
-        if (SupportedPixelFormat(*p)) {
+        if (SupportedPixelFormat(*p, hasVulkan, hasD3D12)) {
             /* We support this format */
             break;
         }
@@ -948,6 +1246,16 @@ static void AddQueueFamily(AVVulkanDeviceContext *ctx, int idx, int num, VkQueue
     entry->flags = flags;
 }
 #endif /* LIBAVUTIL_VERSION_INT */
+
+#ifdef SDL_PLATFORM_WIN32
+static void ReleaseD3D12ExternalDevice(AVHWDeviceContext *hwDevice) {
+    auto *context = reinterpret_cast<AVD3D12VADeviceContext *>(hwDevice->hwctx);
+    if (context->device) {
+        context->device->Release();
+        context->device = nullptr;
+    }
+}
+#endif
 
 void SetupVulkanDeviceContextData(VulkanVideoContext *context, AVVulkanDeviceContext *ctx)
 {
@@ -977,6 +1285,14 @@ AVCodecContext *Video::OpenVideoStream(AVFormatContext *ic, int stream) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "avcodec_alloc_context3 failed");
         return NULL;
     }
+    context->opaque = this;
+
+    const bool hasVulkan = vulkan_context != nullptr;
+#ifdef SDL_PLATFORM_WIN32
+    const bool hasD3D12 = d3d12_context != nullptr;
+#else
+    const bool hasD3D12 = false;
+#endif
 
     decoder = avcodec_find_decoder(AV_CODEC_ID_H264);
 
@@ -988,57 +1304,56 @@ AVCodecContext *Video::OpenVideoStream(AVFormatContext *ic, int stream) {
 #endif
 
         if (!(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) ||
-            !SupportedPixelFormat(config->pix_fmt)) {
+            !SupportedPixelFormat(config->pix_fmt, hasVulkan, hasD3D12)) {
             continue;
         }
 
 #ifdef SDL_PLATFORM_WIN32
-        ID3D11Device *d3d11_device = nullptr;
-        ID3D11DeviceContext *d3d11_context = nullptr;
-        if (d3d11_device && config->device_type == AV_HWDEVICE_TYPE_D3D11VA) {
-            AVD3D11VADeviceContext *device_context;
-
+        if (config->device_type == AV_HWDEVICE_TYPE_D3D12VA) {
+            if (!d3d12_context) {
+                continue;
+            }
             context->hw_device_ctx = av_hwdevice_ctx_alloc(config->device_type);
+            if (!context->hw_device_ctx) {
+                continue;
+            }
 
-            device_context = (AVD3D11VADeviceContext *)((AVHWDeviceContext *)context->hw_device_ctx->data)->hwctx;
-            device_context->device = d3d11_device;
-            device_context->device->AddRef();
-            device_context->device_context = d3d11_context;
-            device_context->device_context->AddRef();
+            auto *hwDevice = reinterpret_cast<AVHWDeviceContext *>(context->hw_device_ctx->data);
+            auto *device_context = reinterpret_cast<AVD3D12VADeviceContext *>(hwDevice->hwctx);
+            d3d12_context->device->AddRef();
+            device_context->device = d3d12_context->device;
+            hwDevice->free = ReleaseD3D12ExternalDevice;
 
             result = av_hwdevice_ctx_init(context->hw_device_ctx);
             if (result < 0) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Couldn't create %s hardware device context: %s", av_hwdevice_get_type_name(config->device_type), av_err2str(result));
-            } else {
-                SDL_Log("Using %s hardware acceleration with pixel format %s", av_hwdevice_get_type_name(config->device_type), av_get_pix_fmt_name(config->pix_fmt));
+                av_buffer_unref(&context->hw_device_ctx);
+                continue;
             }
+            SDL_Log("Using %s hardware acceleration with pixel format %s", av_hwdevice_get_type_name(config->device_type), av_get_pix_fmt_name(config->pix_fmt));
         } else
 #endif
         if (vulkan_context && config->device_type == AV_HWDEVICE_TYPE_VULKAN) {
-            AVVulkanDeviceContext *device_context;
-
             context->hw_device_ctx = av_hwdevice_ctx_alloc(config->device_type);
+            if (!context->hw_device_ctx) {
+                continue;
+            }
 
-            device_context = (AVVulkanDeviceContext *)((AVHWDeviceContext *)context->hw_device_ctx->data)->hwctx;
+            auto *device_context = reinterpret_cast<AVVulkanDeviceContext *>(((AVHWDeviceContext *)context->hw_device_ctx->data)->hwctx);
             SetupVulkanDeviceContextData(vulkan_context, device_context);
 
             result = av_hwdevice_ctx_init(context->hw_device_ctx);
             if (result < 0) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Couldn't create %s hardware device context: %s", av_hwdevice_get_type_name(config->device_type), av_err2str(result));
-            } else {
-                SDL_Log("Using %s hardware acceleration with pixel format %s", av_hwdevice_get_type_name(config->device_type), av_get_pix_fmt_name(config->pix_fmt));
+                av_buffer_unref(&context->hw_device_ctx);
+                continue;
             }
+            SDL_Log("Using %s hardware acceleration with pixel format %s", av_hwdevice_get_type_name(config->device_type), av_get_pix_fmt_name(config->pix_fmt));
         } else {
-            result = av_hwdevice_ctx_create(&context->hw_device_ctx, config->device_type, NULL, NULL, 0);
-            if (result < 0) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Couldn't create %s hardware device context: %s", av_hwdevice_get_type_name(config->device_type), av_err2str(result));
-            } else {
-                SDL_Log("Using %s hardware acceleration with pixel format %s", av_hwdevice_get_type_name(config->device_type), av_get_pix_fmt_name(config->pix_fmt));
-            }
+            continue;
         }
     }
 
-    /* Allow supported hardware accelerated pixel formats */
     context->get_format = GetSupportedPixelFormat;
 
     result = avcodec_open2(context, decoder, NULL);
@@ -1051,9 +1366,11 @@ AVCodecContext *Video::OpenVideoStream(AVFormatContext *ic, int stream) {
     return context;
 }
 
-bool Video::decodeLoop() {
+bool Video::decodeLoop(bool willRender) {
     if (!ensureDecoder(renderer))
         return false;
+
+    m_willRenderFrames = willRender;
 
     bool displayed = false;
 
@@ -1128,6 +1445,10 @@ bool Video::decodeLoop() {
             if (m_packet->size == 0)
                 continue;
 
+#ifdef SDL_PLATFORM_WIN32
+            PrepareD3D12FramesForDecode();
+#endif
+
             int ret = avcodec_send_packet(m_codecContext, m_packet);
 
             if (ret == AVERROR(EAGAIN)) {
@@ -1158,9 +1479,70 @@ bool Video::DisplayVideoTexture(AVFrame *frame) {
     return FinishFrameRendering(frame) == 0;
 }
 
+#ifdef SDL_PLATFORM_WIN32
+void Video::PrepareD3D12FramesForDecode() {
+    if (!d3d12_context) {
+        return;
+    }
+
+    for (auto &entry : m_d3d12TextureCache) {
+        if (!entry.needsRestore || !entry.resource) {
+            continue;
+        }
+        ExecuteD3D12Barrier(d3d12_context, entry.resource,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            D3D12_RESOURCE_STATE_COMMON);
+        if (entry.texture) {
+            if (m_texture == entry.texture) {
+                m_texture = nullptr;
+            }
+            SDL_DestroyTexture(entry.texture);
+            entry.texture = nullptr;
+        }
+        entry.needsRestore = false;
+    }
+}
+
+int Video::BeginD3D12FrameRendering(D3D12VideoContext *context, AVFrame *frame, SDL_Renderer *renderer) {
+    (void)renderer;
+    if (!context || !m_willRenderFrames) {
+        return 0;
+    }
+
+    auto *d3d12Frame = reinterpret_cast<AVD3D12VAFrame *>(frame->data[0]);
+    if (!d3d12Frame || !d3d12Frame->texture) {
+        return -1;
+    }
+
+    if (!ExecuteD3D12Barrier(context, d3d12Frame->texture,
+                             D3D12_RESOURCE_STATE_COMMON,
+                             D3D12_RESOURCE_STATE_COPY_DEST,
+                             d3d12Frame->sync_ctx.fence,
+                             d3d12Frame->sync_ctx.fence_value)) {
+        return -1;
+    }
+
+    for (auto &entry : m_d3d12TextureCache) {
+        if (entry.resource == d3d12Frame->texture) {
+            entry.needsRestore = true;
+            break;
+        }
+    }
+    return 0;
+}
+#endif // SDL_PLATFORM_WIN32
+
 bool Video::GetTextureForFrame(AVFrame *frame, SDL_Texture **texture)
 {
-    return GetTextureForVulkanFrame(frame, texture);
+#ifdef SDL_PLATFORM_WIN32
+    if (frame->format == AV_PIX_FMT_D3D12 && d3d12_context) {
+        return GetTextureForD3D12Frame(frame, texture);
+    }
+#endif
+    if (frame->format == AV_PIX_FMT_VULKAN) {
+        return GetTextureForVulkanFrame(frame, texture);
+    }
+    return GetTextureForSoftwareFrame(frame);
 }
 
 int Video::BeginFrameRendering(AVFrame *frame)
@@ -1168,6 +1550,11 @@ int Video::BeginFrameRendering(AVFrame *frame)
     if (frame->format == AV_PIX_FMT_VULKAN) {
         return BeginVulkanFrameRendering(vulkan_context, frame, renderer);
     }
+#ifdef SDL_PLATFORM_WIN32
+    if (frame->format == AV_PIX_FMT_D3D12) {
+        return BeginD3D12FrameRendering(d3d12_context, frame, renderer);
+    }
+#endif
     return 0;
 }
 
@@ -1233,7 +1620,6 @@ int Video::BeginVulkanFrameRendering(VulkanVideoContext *context, AVFrame *frame
 
         vkEndCommandBuffer(commandBuffer);
 
-        // Add the image barrier to the submit info
         submitInfo.commandBufferCount = 1;
         submitInfo.pCommandBuffers = &context->commandBuffers[context->commandBufferIndex];
 
@@ -1243,7 +1629,6 @@ int Video::BeginVulkanFrameRendering(VulkanVideoContext *context, AVFrame *frame
 
     VkResult result = vkQueueSubmit(context->graphicsQueue, 1, &submitInfo, 0);
     if (result != VK_SUCCESS) {
-        // Don't return an error here, we need to complete the frame operation
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION , "vkQueueSubmit(): %s", getVulkanResultString(result));
     }
 
@@ -1291,7 +1676,6 @@ int Video::FinishVulkanFrameRendering(VulkanVideoContext *context, AVFrame *fram
     AVVulkanFramesContext *vk = (AVVulkanFramesContext *)(frames->hwctx);
     AVVkFrame *pVkFrame = (AVVkFrame *)frame->data[0];
 
-    // Transition the frame back to ffmpeg
     ++pVkFrame->sem_value[0];
 
     VkTimelineSemaphoreSubmitInfo timeline;
@@ -1309,7 +1693,6 @@ int Video::FinishVulkanFrameRendering(VulkanVideoContext *context, AVFrame *fram
 
     VkResult result = vkQueueSubmit(context->graphicsQueue, 1, &submitInfo, 0);
     if (result != VK_SUCCESS) {
-        // Don't return an error here, we need to complete the frame operation
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "vkQueueSubmit(): %s", getVulkanResultString(result));
     }
 

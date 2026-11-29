@@ -6,6 +6,8 @@
 #include <cstring>
 #include <vector>
 
+#include <SDL3/SDL.h>
+
 #ifndef _WIN32
 #include <unistd.h>
 #include <libdrm/drm_fourcc.h>
@@ -43,7 +45,32 @@ std::filesystem::path shaderDirectory() {
     if (const char *appdir = std::getenv("APPDIR")) {
         return std::filesystem::path(appdir) / "share" / "jakki" / "shaders";
     }
-    return std::filesystem::path("shaders");
+
+    std::filesystem::path base;
+    if (const char *basePath = SDL_GetBasePath()) {
+        base = std::filesystem::path(reinterpret_cast<const char8_t *>(basePath));
+        SDL_free(const_cast<char *>(basePath));
+    } else {
+        base = std::filesystem::current_path();
+    }
+
+    for (std::filesystem::path dir = base;;) {
+        const std::filesystem::path candidates[] = {
+            dir / "shaders",
+            dir / "share" / "jakki" / "shaders",
+        };
+        for (const auto &candidate : candidates) {
+            if (std::filesystem::exists(candidate)) {
+                return candidate;
+            }
+        }
+        if (dir == dir.parent_path()) {
+            break;
+        }
+        dir = dir.parent_path();
+    }
+
+    return base / "shaders";
 }
 
 } // namespace
@@ -192,17 +219,14 @@ auto VulkanEncoder::initWithAdapter(const char *encoder, int width, int height, 
     }
 
     if (!encoder) {
-        std::println(stderr, "[VULKAN] Missing encoder name");
         return;
     }
 
     if (auto vulkan = initVulkan(encoder); !vulkan) {
-        std::println(stderr, "[VULKAN] {}", vulkan.error());
         return;
     }
 
     if (auto ffmpeg = initEncoder(encoder, width, height); !ffmpeg) {
-        std::println(stderr, "[ENCODER] {}", ffmpeg.error());
         cleanup();
         return;
     }
@@ -211,8 +235,6 @@ auto VulkanEncoder::initWithAdapter(const char *encoder, int width, int height, 
     m_width = width;
     m_height = height;
     m_ready = true;
-
-    std::println("Vulkan encoder initialized: {}x{} using {}", width, height, encoder);
 }
 
 auto VulkanEncoder::isReady() const -> bool {
@@ -288,7 +310,6 @@ auto VulkanEncoder::lookupOrCreateImport(uintptr_t key, int width, int height, u
     auto imported = importWin32HandleAsImage(reinterpret_cast<HANDLE>(key), width, height);
 #endif
     if (!imported) {
-        std::println(stderr, "{}", imported.error());
         return nullptr;
     }
 
@@ -709,8 +730,6 @@ auto VulkanEncoder::initVulkan(const char *encoder) -> std::expected<void, std::
         if (layerAvailable) {
             instanceInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
             instanceInfo.ppEnabledLayerNames = validationLayers.data();
-        } else {
-            std::println(stderr, "[VULKAN] Validation layer {} not installed, continuing without it", validationLayers[0]);
         }
     }
 
@@ -744,7 +763,6 @@ auto VulkanEncoder::initVulkan(const char *encoder) -> std::expected<void, std::
                 std::memcmp(idProperties.deviceLUID, m_adapterLuid.data(), m_adapterLuid.size()) != 0) {
                 continue;
             }
-            std::println("[VULKAN] Matched D3D11 adapter LUID");
         }
 
         uint32_t queueFamilyCount = 0;
@@ -956,7 +974,6 @@ auto VulkanEncoder::initVulkan(const char *encoder) -> std::expected<void, std::
             return std::unexpected("Failed to create Vulkan compute pipeline");
         }
 
-        std::println("Vulkan device initialized for {}", encoder);
         return {};
     }
 
@@ -1136,15 +1153,12 @@ auto VulkanEncoder::encodeImportedImage(ImportedImage *imported, int width, int 
     }
 
     if (!m_ready || !m_codecCtx || !m_hwFramesCtx) {
-        std::println(stderr, "encodeImportedImage: encoder not ready");
         return false;
     }
     if (!imported || imported->image == VK_NULL_HANDLE || imported->view == VK_NULL_HANDLE) {
-        std::println(stderr, "encodeImportedImage: invalid imported image");
         return false;
     }
     if (width != m_width || height != m_height) {
-        std::println(stderr, "Vulkan encoder resolution change is not supported without reinitialization");
         return false;
     }
 
@@ -1153,22 +1167,17 @@ auto VulkanEncoder::encodeImportedImage(ImportedImage *imported, int width, int 
 
     AVFrame *frame = av_frame_alloc();
     if (!frame) {
-        std::println(stderr, "encodeImportedImage: av_frame_alloc failed");
         return false;
     }
 
     int ret = av_hwframe_get_buffer(m_hwFramesCtx, frame, 0);
     if (ret < 0) {
-        char err[AV_ERROR_MAX_STRING_SIZE];
-        av_strerror(ret, err, sizeof(err));
-        std::println(stderr, "encodeImportedImage: av_hwframe_get_buffer failed: {}", err);
         av_frame_free(&frame);
         return false;
     }
 
     auto *outputVkFrame = reinterpret_cast<AVVkFrame *>(frame->data[0]);
     if (!outputVkFrame || outputVkFrame->img[0] == VK_NULL_HANDLE) {
-        std::println(stderr, "encodeImportedImage: output VkImage missing");
         av_frame_free(&frame);
         return false;
     }
@@ -1303,9 +1312,6 @@ auto VulkanEncoder::encodeImportedImage(ImportedImage *imported, int width, int 
     frame->pts = m_frameCount++;
     ret = avcodec_send_frame(m_codecCtx, frame);
     if (ret < 0) {
-        char err[AV_ERROR_MAX_STRING_SIZE];
-        av_strerror(ret, err, sizeof(err));
-        std::println(stderr, "avcodec_send_frame failed: {}", err);
         av_frame_free(&frame);
         return false;
     }

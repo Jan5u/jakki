@@ -1,9 +1,9 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
-#include <print>
 #include <string>
 
 #include <SDL3/SDL.h>
@@ -290,30 +290,50 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         return SDL_APP_FAILURE;
     }
     float main_scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_VULKAN;
+    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef SDL_PLATFORM_LINUX
+    window_flags |= SDL_WINDOW_VULKAN;
+#endif
     app->window = SDL_CreateWindow("Jakki", (int)(1280 * main_scale), (int)(800 * main_scale), window_flags);
     if (app->window == nullptr) {
         printf("Error: SDL_CreateWindow(): %s\n", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
+#ifndef SDL_PLATFORM_WIN32
     app->video.vulkan_context = app->video.CreateVulkanVideoContext(app->window);
+    if (!app->video.vulkan_context) {
+        SDL_Log("Error: couldn't create Vulkan video context: %s\n", SDL_GetError());
+        return SDL_APP_FAILURE;
+    }
+#endif
 
     SDL_PropertiesID props;
     props = SDL_CreateProperties();
+#ifdef SDL_PLATFORM_WIN32
+    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, "direct3d12");
+#else
     SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, "vulkan");
-    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, app->window);
     app->video.SetupVulkanRenderProperties(app->video.vulkan_context, props);
+#endif
+    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, app->window);
     SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
     app->renderer = SDL_CreateRendererWithProperties(props);
     SDL_DestroyProperties(props);
 
-    SDL_SetRenderVSync(app->renderer, SDL_RENDERER_VSYNC_DISABLED);
     if (app->renderer == nullptr) {
         SDL_Log("Error: SDL_CreateRenderer(): %s\n", SDL_GetError());
         return SDL_APP_FAILURE;
     }
+    SDL_SetRenderVSync(app->renderer, SDL_RENDERER_VSYNC_DISABLED);
     app->video.renderer = app->renderer;
+#ifdef SDL_PLATFORM_WIN32
+    app->video.d3d12_context = app->video.CreateD3D12VideoContext(app->renderer);
+    if (!app->video.d3d12_context) {
+        SDL_Log("Error: couldn't create D3D12 video context: %s\n", SDL_GetError());
+        return SDL_APP_FAILURE;
+    }
+#endif
     SDL_SetWindowPosition(app->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_ShowWindow(app->window);
 
@@ -447,7 +467,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 SDL_AppResult SDL_AppIterate(void *appstate) {
     auto app = static_cast<App *>(appstate);
 
-    if (app->video.decodeLoop()) {
+    const bool willRenderVideo = app->viewingScreenshare && !(SDL_GetWindowFlags(app->window) & SDL_WINDOW_MINIMIZED);
+    if (app->video.decodeLoop(willRenderVideo)) {
         app->needsRedraw = true;
     }
 
@@ -581,7 +602,6 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
             app->connect_address = app->connectDialog.address.text;
             app->username = app->connectDialog.username.text;
             app->auth.setUsername(app->username);
-            std::println("Connecting to {}:{} as {}", app->connect_address, app->connect_port, app->username);
             app->network.connectToServer(app->connect_address, app->connect_port);
             app->connectDialog.open = false;
         }
@@ -651,7 +671,6 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
             if (app->gui.channelList.handleEvent(*event, clickedChannel, clickedUser)) {
                 if (!clickedUser.empty()) {
                     if (!app->viewingScreenshare || app->screenshareUser != clickedUser) {
-                        std::println("Joining screenshare from: {}", clickedUser);
                         app->viewingScreenshare = true;
                         app->screenshareUser = clickedUser;
                         app->chat.open = false;
@@ -673,7 +692,6 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                         SDL_StartTextInput(app->window);
                         app->network.requestChannelHistory(clickedChannel, 50);
                     } else {
-                        std::println("Joining voice channel: {}", clickedChannel);
                         app->network.joinVoiceChannel(clickedChannel);
                     }
                 }
@@ -780,6 +798,13 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     TTF_Quit();
     SDL_DestroySurface(app->ui.surface);
     SDL_DestroyRenderer(app->renderer);
+#ifdef SDL_PLATFORM_WIN32
+    DestroyD3D12VideoContext(app->video.d3d12_context);
+    app->video.d3d12_context = nullptr;
+#else
+    DestroyVulkanVideoContext(app->video.vulkan_context);
+    app->video.vulkan_context = nullptr;
+#endif
     SDL_DestroyWindow(app->window);
     SDL_Quit();
 }

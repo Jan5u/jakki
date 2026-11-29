@@ -563,13 +563,12 @@ void Network::sendVoicePackets(std::vector<uint8_t> encodedData) {
 
 void Network::sendScreensharePackets(std::vector<uint8_t> encodedData) {
     if (!streamScreenshareSend) {
-        std::println("Screenshare send stream not initialized");
         return;
     }
 
     int ret = SSL_write(streamScreenshareSend, encodedData.data(), encodedData.size());
     if (ret <= 0) {
-        std::println("Failed to send screenshare packet");
+        return;
     }
 }
 

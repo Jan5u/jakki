@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 #include <mutex>
 #include <queue>
@@ -9,6 +10,15 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+
+#ifdef SDL_PLATFORM_WIN32
+struct ID3D12CommandAllocator;
+struct ID3D12CommandQueue;
+struct ID3D12Device;
+struct ID3D12Fence;
+struct ID3D12GraphicsCommandList;
+struct ID3D12Resource;
+#endif
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -30,6 +40,20 @@ struct VulkanDeviceFeatures {
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic_float_features{};
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_matrix_features{};
 };
+
+#ifdef SDL_PLATFORM_WIN32
+struct D3D12VideoContext {
+    ID3D12Device *device = nullptr;
+    ID3D12CommandQueue *commandQueue = nullptr;
+    ID3D12CommandAllocator *commandAllocator = nullptr;
+    ID3D12GraphicsCommandList *commandList = nullptr;
+    ID3D12Fence *fence = nullptr;
+    void *fenceEvent = nullptr;
+    uint64_t fenceValue = 0;
+};
+
+void DestroyD3D12VideoContext(D3D12VideoContext *context);
+#endif
 
 struct VulkanVideoContext {
     VkInstance instance = VK_NULL_HANDLE;
@@ -61,12 +85,18 @@ struct VulkanVideoContext {
     VulkanDeviceFeatures features{};
 };
 
+void DestroyVulkanVideoContext(VulkanVideoContext *context);
+
 class Video {
   public:
     Video();
     ~Video();
     void SetupVulkanRenderProperties(VulkanVideoContext *context, SDL_PropertiesID props);
     VulkanVideoContext *CreateVulkanVideoContext(SDL_Window *window);
+#ifdef SDL_PLATFORM_WIN32
+    D3D12VideoContext *CreateD3D12VideoContext(SDL_Renderer *renderer);
+    D3D12VideoContext *d3d12_context = nullptr;
+#endif
     SDL_Texture *GetTexture() const;
     int GetTextureWidth() const;
     int GetTextureHeight() const;
@@ -76,7 +106,7 @@ class Video {
     float GetVisibleUvBottom() const;
     VulkanVideoContext *vulkan_context = nullptr;
     AVCodecContext *OpenVideoStream(AVFormatContext *ic, int stream);
-    bool decodeLoop();
+    bool decodeLoop(bool willRender = true);
     Uint32 GetWakeupEventType() const;
     SDL_Renderer *renderer = nullptr;
     void receiveEncodedPacket(const std::vector<uint8_t>& packet);
@@ -88,8 +118,22 @@ class Video {
         SDL_Texture *texture;
         SDL_Colorspace colorspace;
     };
+#ifdef SDL_PLATFORM_WIN32
+    struct D3D12TextureCacheEntry {
+        ID3D12Resource *resource = nullptr;
+        SDL_Texture *texture = nullptr;
+        SDL_Colorspace colorspace = SDL_COLORSPACE_SRGB;
+        bool needsRestore = false;
+    };
+    std::vector<D3D12TextureCacheEntry> m_d3d12TextureCache;
+#endif
     SDL_Texture *m_texture = nullptr;
     std::vector<TextureCacheEntry> m_textureCache;
+    SDL_Texture *m_softwareTexture = nullptr;
+    int m_softwareWidth = 0;
+    int m_softwareHeight = 0;
+    AVPixelFormat m_softwareFormat = AV_PIX_FMT_NONE;
+    SDL_Colorspace m_softwareColorspace = SDL_COLORSPACE_SRGB;
     int m_textureWidth = 0;
     int m_textureHeight = 0;
     float m_visibleUvLeft = 0.0f;
@@ -117,6 +161,12 @@ class Video {
     void releaseDecoder();
     void destroyTextureCache();
     bool GetTextureForVulkanFrame(AVFrame *frame, SDL_Texture **texture);
+#ifdef SDL_PLATFORM_WIN32
+    bool GetTextureForD3D12Frame(AVFrame *frame, SDL_Texture **texture);
+    int BeginD3D12FrameRendering(D3D12VideoContext *context, AVFrame *frame, SDL_Renderer *renderer);
+    void PrepareD3D12FramesForDecode();
+#endif
+    bool GetTextureForSoftwareFrame(AVFrame *frame);
     bool DisplayVideoTexture(AVFrame *frame);
     bool GetTextureForFrame(AVFrame *frame, SDL_Texture **texture);
     int BeginFrameRendering(AVFrame *frame);
@@ -124,4 +174,5 @@ class Video {
     int CreateCommandBuffers(VulkanVideoContext *context, SDL_Renderer *renderer);
     int FinishFrameRendering(AVFrame *frame);
     int FinishVulkanFrameRendering(VulkanVideoContext *context, AVFrame *frame, SDL_Renderer *renderer);
+    bool m_willRenderFrames = true;
 };
