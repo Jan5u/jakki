@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include <mutex>
@@ -110,6 +111,7 @@ class Video {
     Uint32 GetWakeupEventType() const;
     SDL_Renderer *renderer = nullptr;
     void receiveEncodedPacket(const std::vector<uint8_t>& packet);
+    void setScreenshareActive(bool active);
     void startScreenShare(const char *encoder, int width, int height);
 
   private:
@@ -175,4 +177,5 @@ class Video {
     int FinishFrameRendering(AVFrame *frame);
     int FinishVulkanFrameRendering(VulkanVideoContext *context, AVFrame *frame, SDL_Renderer *renderer);
     bool m_willRenderFrames = true;
+    std::atomic_bool m_screenshareActive{false};
 };

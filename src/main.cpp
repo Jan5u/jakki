@@ -673,6 +673,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                     if (!app->viewingScreenshare || app->screenshareUser != clickedUser) {
                         app->viewingScreenshare = true;
                         app->screenshareUser = clickedUser;
+                        app->video.setScreenshareActive(true);
                         app->chat.open = false;
                         SDL_StopTextInput(app->window);
                         TextInput::resetCursor();
@@ -681,6 +682,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                 } else if (!clickedChannel.empty()) {
                     app->viewingScreenshare = false;
                     app->screenshareUser.clear();
+                    app->video.setScreenshareActive(false);
                     if (ChannelList::isTextChannel(clickedChannel)) {
                         app->chat.open = true;
                         app->chat.channel = clickedChannel;

@@ -1367,6 +1367,10 @@ AVCodecContext *Video::OpenVideoStream(AVFormatContext *ic, int stream) {
 }
 
 bool Video::decodeLoop(bool willRender) {
+    if (!m_screenshareActive.load()) {
+        return false;
+    }
+
     if (!ensureDecoder(renderer))
         return false;
 
@@ -1703,7 +1707,18 @@ int Video::FinishVulkanFrameRendering(VulkanVideoContext *context, AVFrame *fram
     return 0;
 }
 
+void Video::setScreenshareActive(bool active) {
+    m_screenshareActive.store(active);
+    std::lock_guard lock(queueMutex);
+    std::queue<std::vector<uint8_t>> empty;
+    packetQueue.swap(empty);
+}
+
 void Video::receiveEncodedPacket(const std::vector<uint8_t> &packet) {
+    if (!m_screenshareActive.load()) {
+        return;
+    }
+
     {
         std::lock_guard lock(queueMutex);
         packetQueue.push(std::move(packet));
