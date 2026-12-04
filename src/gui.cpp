@@ -726,17 +726,13 @@ void ChannelList::draw(const UIContext &ui) const {
         }
         const Channel &channel = channels[row.channel];
         if (row.user < 0) {
-            if (row.channel == selectedChannel && selectedUser < 0) {
-                fillRoundedRect(ui.surface, row.rect, rowRadius, channelSelectedColor);
-            } else if (i == hoveredRow) {
+            if (i == hoveredRow) {
                 fillRoundedRect(ui.surface, row.rect, rowRadius, channelHoverColor);
             }
             const SDL_Color color = isTextChannel(channel.name) ? textChannelColor : channelTextColor;
             drawTextCenteredY(ui.surface, ui.font, channel.name, color, row.rect.x + 12.0f, row.rect.y + row.rect.h * 0.5f);
         } else {
-            if (row.channel == selectedChannel && row.user == selectedUser) {
-                fillRoundedRect(ui.surface, row.rect, rowRadius, userSelectedColor);
-            } else if (i == hoveredRow) {
+            if (i == hoveredRow) {
                 fillRoundedRect(ui.surface, row.rect, rowRadius, userHoverColor);
             }
             const float x = row.rect.x + userIndent;
