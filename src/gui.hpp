@@ -27,6 +27,8 @@ struct Button {
     SDL_FRect rect{};
     std::string label;
     SDL_Surface *icon = nullptr;
+    std::string iconGlyph;
+    TTF_Font *iconFont = nullptr;
     float cornerRadius = 6.0f;
     SDL_Color background{60, 60, 60, 255};
     SDL_Color hoverBackground{85, 85, 85, 255};

@@ -237,6 +237,10 @@ bool Button::handleEvent(const SDL_Event &event) {
 
 void Button::draw(const UIContext &ui) const {
     fillRoundedRect(ui.surface, rect, cornerRadius, (hovered || held) ? hoverBackground : background);
+    if (iconFont && !iconGlyph.empty()) {
+        drawText(ui.surface, iconFont, iconGlyph, textColor, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f);
+        return;
+    }
     if (icon) {
         SDL_Rect dst{
             (int)(rect.x + (rect.w - icon->w) * 0.5f),

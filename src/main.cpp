@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
@@ -55,7 +56,14 @@ struct App {
     ChatPanel chat;
     SDL_FRect contentRect{};
     bool viewingScreenshare = false;
+    bool screenshareControlsVisible = false;
+    float controlsAlpha = 0.0f;
+    Uint64 controlsLastInputTicks = 0;
+    Uint64 controlsLastUpdateTicks = 0;
+    float controlsLastMouseX = -1.0f;
+    float controlsLastMouseY = -1.0f;
     std::string screenshareUser;
+    Button fullscreenButton;
     SDL_Texture *uiTexture = nullptr;
     SDL_Surface *dialogSurface = nullptr;
     SDL_Texture *dialogTexture = nullptr;
@@ -68,6 +76,9 @@ struct App {
     int videoTargetHeight = 0;
     SDL_Surface *chatSurface = nullptr;
     SDL_Texture *chatTexture = nullptr;
+    SDL_Surface *controlsSurface = nullptr;
+    SDL_Texture *controlsTexture = nullptr;
+    TTF_Font *nerdFont = nullptr;
     float scale = 1.0f;
 };
 
@@ -99,6 +110,126 @@ static const std::filesystem::path &assetRoot() {
 
 static std::string assetPath(const std::string &relative) {
     return (assetRoot() / relative).string();
+}
+
+static std::filesystem::path defaultNerdFontPath() {
+    static const std::filesystem::path path = [] {
+        std::vector<std::filesystem::path> dirs;
+#ifdef _WIN32
+        if (const char *localAppData = std::getenv("LOCALAPPDATA")) {
+            dirs.emplace_back(std::filesystem::path(localAppData) / "Microsoft" / "Windows" / "Fonts");
+        }
+        if (const char *windir = std::getenv("WINDIR")) {
+            dirs.emplace_back(std::filesystem::path(windir) / "Fonts");
+        }
+#else
+        if (const char *home = std::getenv("HOME")) {
+            dirs.emplace_back(std::filesystem::path(home) / ".local" / "share" / "fonts");
+            dirs.emplace_back(std::filesystem::path(home) / ".fonts");
+        }
+        dirs.emplace_back("/usr/share/fonts");
+        dirs.emplace_back("/usr/local/share/fonts");
+#endif
+
+        for (const auto &dir : dirs) {
+            for (const char *name : {"SymbolsNerdFont-Regular.ttf", "SymbolsNerdFontMono-Regular.ttf", "SymbolsNerdFont-Regular.otf"}) {
+                if (std::filesystem::exists(dir / name)) {
+                    return dir / name;
+                }
+            }
+        }
+
+        auto toLower = [](char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; };
+        auto isNerdFont = [&](const std::string &filename) {
+            std::string lower;
+            lower.reserve(filename.size());
+            for (char c : filename) {
+                lower.push_back(toLower(c));
+            }
+            return lower.find("nerdfont") != std::string::npos &&
+                   (lower.find(".ttf") != std::string::npos || lower.find(".otf") != std::string::npos);
+        };
+
+        for (const auto &dir : dirs) {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(dir, ec)) {
+                continue;
+            }
+            for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+                 it != end; it.increment(ec)) {
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                std::error_code fileError;
+                if (it->is_regular_file(fileError) && isNerdFont(it->path().filename().string())) {
+                    return it->path();
+                }
+            }
+        }
+
+        return std::filesystem::path{};
+    }();
+    return path;
+}
+
+static constexpr const char *kFullscreenGlyph = "\xEF\x81\xA5"; // nf-fa-expand
+static constexpr const char *kRestoreGlyph = "\xEF\x81\xA6";    // nf-fa-compress
+
+static constexpr Uint64 kControlsIdleMs = 1800;
+static constexpr float kControlsFadeSeconds = 0.18f;
+
+static void updateScreenshareControls(App *app) {
+    const Uint64 now = SDL_GetTicks();
+
+    if (!app->viewingScreenshare) {
+        app->screenshareControlsVisible = false;
+        app->controlsAlpha = 0.0f;
+        app->fullscreenButton.hovered = false;
+        app->fullscreenButton.held = false;
+        app->controlsLastInputTicks = 0;
+        app->controlsLastUpdateTicks = now;
+        app->controlsLastMouseX = -1.0f;
+        app->controlsLastMouseY = -1.0f;
+        return;
+    }
+
+    float mouseX = 0.0f, mouseY = 0.0f;
+    SDL_GetMouseState(&mouseX, &mouseY);
+    const SDL_FPoint point{mouseX, mouseY};
+    const bool inside = SDL_PointInRectFloat(&point, &app->contentRect);
+    const bool mouseMoved = mouseX != app->controlsLastMouseX || mouseY != app->controlsLastMouseY;
+
+    if (inside && (mouseMoved || app->controlsLastInputTicks == 0)) {
+        app->controlsLastInputTicks = now;
+    }
+    app->controlsLastMouseX = mouseX;
+    app->controlsLastMouseY = mouseY;
+
+    const bool idle = now - app->controlsLastInputTicks >= kControlsIdleMs;
+    app->screenshareControlsVisible = inside && !idle;
+
+    const float target = app->screenshareControlsVisible ? 1.0f : 0.0f;
+    const float dt = app->controlsLastUpdateTicks == 0 ? 0.0f : (float)(now - app->controlsLastUpdateTicks) / 1000.0f;
+    app->controlsLastUpdateTicks = now;
+    if (app->controlsAlpha < target) {
+        app->controlsAlpha = std::min(target, app->controlsAlpha + dt / kControlsFadeSeconds);
+    } else if (app->controlsAlpha > target) {
+        app->controlsAlpha = std::max(target, app->controlsAlpha - dt / kControlsFadeSeconds);
+    }
+}
+
+static void toggleFullscreen(App *app) {
+    const bool fullscreen = (SDL_GetWindowFlags(app->window) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!SDL_SetWindowFullscreen(app->window, !fullscreen)) {
+        SDL_Log("Failed to toggle fullscreen: %s", SDL_GetError());
+        return;
+    }
+    app->fullscreenButton.iconGlyph = fullscreen ? kFullscreenGlyph : kRestoreGlyph;
+    app->screenshareControlsVisible = true;
+    app->controlsLastInputTicks = SDL_GetTicks();
+    app->needsRedraw = true;
+    app->uiDirty = true;
 }
 
 static std::filesystem::path defaultFontPath() {
@@ -211,7 +342,8 @@ static void layoutUi(App *app) {
     SDL_GetWindowSize(app->window, &w, &h);
 
     const float margin = 20.0f * app->scale;
-    const float sidebarWidth = std::round(std::min(240.0f * app->scale, (float)w * 0.35f));
+    const bool fullscreen = (SDL_GetWindowFlags(app->window) & SDL_WINDOW_FULLSCREEN) != 0;
+    const float sidebarWidth = fullscreen ? 0.0f : std::round(std::min(240.0f * app->scale, (float)w * 0.35f));
     const float bottomBarHeight = std::round(56.0f * app->scale);
     const float controlSize = 40.0f * app->scale;
     const float controlPadding = 12.0f * app->scale;
@@ -277,13 +409,25 @@ static void layoutUi(App *app) {
     app->chat.rect = app->contentRect;
     app->chat.layout();
 
+    const float controlsMargin = 16.0f * app->scale;
+    const float controlsSize = 40.0f * app->scale;
+    const float controlsWidth = app->nerdFont ? controlsSize : std::round(120.0f * app->scale);
+    app->fullscreenButton.rect = {
+        std::round(app->contentRect.x + app->contentRect.w - controlsMargin - controlsWidth),
+        std::round(app->contentRect.y + app->contentRect.h - controlsMargin - controlsSize),
+        std::round(controlsWidth),
+        std::round(controlsSize),
+    };
+
     ensureSurfaceTexture(app->renderer, app->chatSurface, app->chatTexture, (int)app->chat.rect.w, (int)app->chat.rect.h);
+    ensureSurfaceTexture(app->renderer, app->controlsSurface, app->controlsTexture, (int)app->contentRect.w, (int)app->contentRect.h);
 }
 
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     auto app = std::make_unique<App>();
 
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "waitevent");
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
         printf("Error: SDL_Init(): %s\n", SDL_GetError());
@@ -442,6 +586,22 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->screenshareDialog.cancelButton = {{}, "Cancel"};
     app->screenshareDialog.cancelButton.cornerRadius = 6.0f * main_scale;
 
+    const std::filesystem::path nerdFontPath = defaultNerdFontPath();
+    if (!nerdFontPath.empty()) {
+        app->nerdFont = TTF_OpenFont(nerdFontPath.string().c_str(), 20.0f * main_scale);
+        if (!app->nerdFont) {
+            SDL_Log("Failed to open system Nerd Font %s: %s", nerdFontPath.string().c_str(), SDL_GetError());
+        }
+    } else {
+        SDL_Log("No system Nerd Font found; fullscreen button will use text label");
+    }
+    app->fullscreenButton = {{}, "Fullscreen"};
+    app->fullscreenButton.iconFont = app->nerdFont;
+    app->fullscreenButton.iconGlyph = kFullscreenGlyph;
+    app->fullscreenButton.cornerRadius = 8.0f * main_scale;
+    app->fullscreenButton.background = {20, 20, 24, 190};
+    app->fullscreenButton.hoverBackground = {45, 45, 52, 220};
+
     layoutUi(app.get());
 
     app->network.setAuthManager(&app->auth);
@@ -485,13 +645,16 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
         app->uiDirty = true;
     }
     layoutUi(app);
+    updateScreenshareControls(app);
 
     if (app->uiDirty) {
         SDL_FillSurfaceRect(app->ui.surface, nullptr, 0);
-        app->gui.channelList.draw(app->ui);
-        app->connectButton.draw(app->ui);
-        app->screenshareButton.draw(app->ui);
-        app->settingsButton.draw(app->ui);
+        if (!(SDL_GetWindowFlags(app->window) & SDL_WINDOW_FULLSCREEN)) {
+            app->gui.channelList.draw(app->ui);
+            app->connectButton.draw(app->ui);
+            app->screenshareButton.draw(app->ui);
+            app->settingsButton.draw(app->ui);
+        }
         SDL_UpdateTexture(app->uiTexture, nullptr, app->ui.surface->pixels, app->ui.surface->pitch);
         app->uiDirty = false;
     }
@@ -547,6 +710,21 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
         SDL_RenderTexture(app->renderer, app->chatTexture, nullptr, &app->chat.rect);
     }
 
+    if (app->viewingScreenshare && app->controlsAlpha > 0.001f && app->controlsSurface && app->controlsTexture) {
+        SDL_FillSurfaceRect(app->controlsSurface, nullptr, 0);
+        UIContext controlsUi{app->controlsSurface, app->ui.font};
+        Button button = app->fullscreenButton;
+        button.rect.x -= app->contentRect.x;
+        button.rect.y -= app->contentRect.y;
+        button.draw(controlsUi);
+        SDL_UpdateTexture(app->controlsTexture, nullptr, app->controlsSurface->pixels, app->controlsSurface->pitch);
+        SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(app->controlsTexture, (Uint8)std::round(std::clamp(app->controlsAlpha, 0.0f, 1.0f) * 255.0f));
+        SDL_RenderTexture(app->renderer, app->controlsTexture, nullptr, &app->contentRect);
+        SDL_SetTextureAlphaMod(app->controlsTexture, 255);
+        SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+    }
+
     const bool settingsOpen = app->settingsDialog.open && app->dialogTexture;
     const bool connectOpen = app->connectDialog.open && app->connectTexture;
     const bool shareOpen = app->screenshareDialog.open && app->shareTexture;
@@ -595,6 +773,10 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
     auto app = static_cast<App *>(appstate);
 
     const bool dialogOpenBefore = app->settingsDialog.open || app->connectDialog.open || app->screenshareDialog.open;
+    if (!dialogOpenBefore && event->type == SDL_EVENT_KEY_DOWN && event->key.key == SDLK_ESCAPE &&
+        (SDL_GetWindowFlags(app->window) & SDL_WINDOW_FULLSCREEN)) {
+        toggleFullscreen(app);
+    }
     if (app->connectDialog.open) {
         app->connectDialog.handleEvent(*event);
         if (app->connectDialog.connectRequested) {
@@ -673,6 +855,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                     if (!app->viewingScreenshare || app->screenshareUser != clickedUser) {
                         app->viewingScreenshare = true;
                         app->screenshareUser = clickedUser;
+                        app->screenshareControlsVisible = false;
                         app->video.setScreenshareActive(true);
                         app->chat.open = false;
                         SDL_StopTextInput(app->window);
@@ -681,6 +864,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                     }
                 } else if (!clickedChannel.empty()) {
                     app->viewingScreenshare = false;
+                    app->screenshareControlsVisible = false;
                     app->screenshareUser.clear();
                     app->video.setScreenshareActive(false);
                     if (ChannelList::isTextChannel(clickedChannel)) {
@@ -698,6 +882,18 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                     }
                 }
             }
+
+            if (app->viewingScreenshare) {
+                updateScreenshareControls(app);
+                if (app->screenshareControlsVisible) {
+                    if (app->fullscreenButton.handleEvent(*event)) {
+                        toggleFullscreen(app);
+                    }
+                } else {
+                    app->fullscreenButton.hovered = false;
+                    app->fullscreenButton.held = false;
+                }
+            }
         }
     }
     const bool dialogClosed = dialogOpenBefore && !(app->settingsDialog.open || app->connectDialog.open || app->screenshareDialog.open);
@@ -708,6 +904,12 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
         app->connectDialog.username.hovered = false;
         app->connectDialog.address.selecting = false;
         app->connectDialog.username.selecting = false;
+    }
+
+    if (event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN) {
+        app->fullscreenButton.iconGlyph = kRestoreGlyph;
+    } else if (event->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+        app->fullscreenButton.iconGlyph = kFullscreenGlyph;
     }
 
     switch (event->type) {
@@ -791,11 +993,14 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     SDL_DestroyTexture(app->videoTarget);
     SDL_DestroyTexture(app->chatTexture);
     SDL_DestroySurface(app->chatSurface);
+    SDL_DestroyTexture(app->controlsTexture);
+    SDL_DestroySurface(app->controlsSurface);
     SDL_DestroyTexture(app->uiTexture);
     SDL_DestroySurface(app->settingsButton.icon);
     SDL_DestroySurface(app->screenshareButton.icon);
     SDL_DestroySurface(app->gui.channelList.avatarIcon);
     TextInput::cleanupCursors();
+    TTF_CloseFont(app->nerdFont);
     TTF_CloseFont(app->ui.font);
     TTF_Quit();
     SDL_DestroySurface(app->ui.surface);
