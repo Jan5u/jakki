@@ -39,6 +39,7 @@ enum class ThemeMode {
 struct App {
     SDL_Window *window = nullptr;
     SDL_Renderer *renderer = nullptr;
+    SDL_Tray *tray = nullptr;
     std::string connect_address = "127.0.0.1";
     std::string connect_port = "7777";
     Network network;
@@ -240,6 +241,75 @@ static void toggleFullscreen(App *app) {
     app->controlsLastInputTicks = SDL_GetTicks();
     app->needsRedraw = true;
     app->uiDirty = true;
+}
+
+static void requestRedraw(App *app) {
+    app->needsRedraw = true;
+    app->uiDirty = true;
+    if (app->redrawEventType == 0) {
+        return;
+    }
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = app->redrawEventType;
+    SDL_PushEvent(&event);
+}
+
+static void showWindowFromTray(void *userdata, SDL_TrayEntry *) {
+    auto app = static_cast<App *>(userdata);
+    if (SDL_GetWindowFlags(app->window) & SDL_WINDOW_MINIMIZED) {
+        SDL_RestoreWindow(app->window);
+    }
+    SDL_ShowWindow(app->window);
+    SDL_RaiseWindow(app->window);
+    requestRedraw(app);
+}
+
+static void hideWindowToTray(App *app) {
+    if (SDL_GetWindowFlags(app->window) & SDL_WINDOW_FULLSCREEN) {
+        SDL_SetWindowFullscreen(app->window, false);
+    }
+    SDL_StopTextInput(app->window);
+    TextInput::resetCursor();
+    app->chat.input.focused = false;
+    app->chat.input.selecting = false;
+    app->chat.input.hovered = false;
+    SDL_HideWindow(app->window);
+}
+
+static void quitFromTray(void *, SDL_TrayEntry *) {
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&event);
+}
+
+static void createTray(App *app) {
+    SDL_Surface *icon = IMG_Load(assetPath("ui/images/icon-32.png").c_str());
+    app->tray = SDL_CreateTray(icon, "Jakki");
+    SDL_DestroySurface(icon);
+    if (!app->tray) {
+        SDL_Log("Failed to create system tray icon: %s", SDL_GetError());
+        return;
+    }
+
+    SDL_TrayMenu *menu = SDL_CreateTrayMenu(app->tray);
+    if (!menu) {
+        SDL_Log("Failed to create system tray menu: %s", SDL_GetError());
+        SDL_DestroyTray(app->tray);
+        app->tray = nullptr;
+        return;
+    }
+
+    SDL_TrayEntry *showEntry = SDL_InsertTrayEntryAt(menu, -1, "Show Jakki", SDL_TRAYENTRY_BUTTON);
+    if (showEntry) {
+        SDL_SetTrayEntryCallback(showEntry, showWindowFromTray, app);
+    }
+    SDL_InsertTrayEntryAt(menu, -1, nullptr, 0);
+    SDL_TrayEntry *quitEntry = SDL_InsertTrayEntryAt(menu, -1, "Quit", SDL_TRAYENTRY_BUTTON);
+    if (quitEntry) {
+        SDL_SetTrayEntryCallback(quitEntry, quitFromTray, nullptr);
+    }
 }
 
 static std::filesystem::path defaultFontPath() {
@@ -794,6 +864,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         SDL_PushEvent(&event);
     });
 
+    createTray(app.get());
+
     *appstate = app.release();
 
     return SDL_APP_CONTINUE;
@@ -802,12 +874,13 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 SDL_AppResult SDL_AppIterate(void *appstate) {
     auto app = static_cast<App *>(appstate);
 
-    const bool willRenderVideo = app->viewingScreenshare && !(SDL_GetWindowFlags(app->window) & SDL_WINDOW_MINIMIZED);
+    const bool windowVisible = !(SDL_GetWindowFlags(app->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN));
+    const bool willRenderVideo = app->viewingScreenshare && windowVisible;
     if (app->video.decodeLoop(willRenderVideo)) {
         app->needsRedraw = true;
     }
 
-    if (SDL_GetWindowFlags(app->window) & SDL_WINDOW_MINIMIZED) {
+    if (!windowVisible) {
         return SDL_APP_CONTINUE;
     }
 
@@ -1111,8 +1184,13 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
     case SDL_EVENT_QUIT:
         return SDL_APP_SUCCESS;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (event->window.windowID == SDL_GetWindowID(app->window))
+        if (event->window.windowID == SDL_GetWindowID(app->window)) {
+            if (app->tray) {
+                hideWindowToTray(app);
+                break;
+            }
             return SDL_APP_SUCCESS;
+        }
         break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
@@ -1176,6 +1254,10 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
 
 void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     auto app = static_cast<App *>(appstate);
+    if (app->tray) {
+        SDL_DestroyTray(app->tray);
+        app->tray = nullptr;
+    }
     for (auto &section : app->settingsDialog.sections) {
         SDL_DestroySurface(section.icon);
     }
