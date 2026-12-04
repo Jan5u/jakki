@@ -301,6 +301,49 @@ void Slider::draw(const UIContext &ui) const {
     fillRect(ui.surface, knob, knobColor);
 }
 
+int OptionRow::indexAt(float x, float y) const {
+    if (items.empty() || !contains(rect, x, y)) {
+        return -1;
+    }
+    const float gapTotal = gap * (float)(items.size() - 1);
+    const float itemWidth = (rect.w - gapTotal) / (float)items.size();
+    for (int i = 0; i < (int)items.size(); ++i) {
+        const SDL_FRect item{rect.x + (float)i * (itemWidth + gap), rect.y, itemWidth, rect.h};
+        if (contains(item, x, y)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool OptionRow::handleEvent(const SDL_Event &event) {
+    if (event.type == SDL_EVENT_MOUSE_MOTION) {
+        hovered = indexAt(event.motion.x, event.motion.y);
+    } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
+        const int index = indexAt(event.button.x, event.button.y);
+        if (index >= 0 && index != selected) {
+            selected = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+void OptionRow::draw(const UIContext &ui) const {
+    if (!ui.surface || items.empty()) {
+        return;
+    }
+    const float gapTotal = gap * (float)(items.size() - 1);
+    const float itemWidth = (rect.w - gapTotal) / (float)items.size();
+    for (int i = 0; i < (int)items.size(); ++i) {
+        const SDL_FRect item{rect.x + (float)i * (itemWidth + gap), rect.y, itemWidth, rect.h};
+        const SDL_Color background = i == selected ? selectedBackground : (i == hovered ? hoverBackground : this->background);
+        fillRoundedRect(ui.surface, item, cornerRadius, background);
+        drawText(ui.surface, ui.font, items[i], i == selected ? selectedTextColor : textColor, item.x + item.w * 0.5f,
+                 item.y + item.h * 0.5f);
+    }
+}
+
 static SDL_Cursor *g_textCursor = nullptr;
 static SDL_Cursor *g_defaultCursor = nullptr;
 static bool g_cursorsReady = false;
@@ -697,15 +740,13 @@ void ChannelList::draw(const UIContext &ui) const {
                 fillRoundedRect(ui.surface, row.rect, rowRadius, userHoverColor);
             }
             const float x = row.rect.x + userIndent;
-            if (avatarIcon) {
-                SDL_Rect dst{
-                    (int)x,
-                    (int)(row.rect.y + (row.rect.h - avatarSize) * 0.5f),
-                    (int)avatarSize,
-                    (int)avatarSize,
-                };
-                SDL_BlitSurface(avatarIcon, nullptr, ui.surface, &dst);
-            }
+            const SDL_FRect avatarRect{
+                x,
+                row.rect.y + (row.rect.h - avatarSize) * 0.5f,
+                avatarSize,
+                avatarSize,
+            };
+            fillRoundedRect(ui.surface, avatarRect, avatarSize * 0.34f, avatarColor);
             drawTextCenteredY(ui.surface, ui.font, channel.users[row.user].username, userNameColor, x + avatarSize + 8.0f,
                               row.rect.y + row.rect.h * 0.5f);
         }
@@ -727,6 +768,10 @@ void Dialog::layout() {
     if (selected >= 0 && selected < (int)sections.size()) {
         const float available = rect.w - (navWidth + padding) - padding;
         const float width = sliderWidth > 0.0f ? std::min(sliderWidth, available) : available;
+        for (auto &optionRow : sections[selected].optionRows) {
+            optionRow.rect = {contentX, contentY, width, optionRowHeight};
+            contentY += optionRowHeight + contentGap;
+        }
         for (auto &slider : sections[selected].sliders) {
             slider.rect = {contentX, contentY, width, sliderHeight};
             contentY += sliderHeight + contentGap;
@@ -761,6 +806,9 @@ void Dialog::handleEvent(const SDL_Event &event) {
         }
     }
     if (selected >= 0 && selected < (int)sections.size()) {
+        for (auto &optionRow : sections[selected].optionRows) {
+            optionRow.handleEvent(event);
+        }
         for (auto &slider : sections[selected].sliders) {
             slider.handleEvent(event);
         }
@@ -802,6 +850,12 @@ void Dialog::draw(const UIContext &ui) const {
     }
 
     if (selected >= 0 && selected < (int)sections.size()) {
+        for (const auto &optionRow : sections[selected].optionRows) {
+            OptionRow local = optionRow;
+            local.rect.x -= rect.x;
+            local.rect.y -= rect.y;
+            local.draw(ui);
+        }
         for (const auto &slider : sections[selected].sliders) {
             Slider local = slider;
             local.rect.x -= rect.x;

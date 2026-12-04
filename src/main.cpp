@@ -29,6 +29,13 @@
 
 static int selectedChannel = -1;
 static int selectedUser = -1;
+
+enum class ThemeMode {
+    Light = 0,
+    Dark = 1,
+    Auto = 2,
+};
+
 struct App {
     SDL_Window *window = nullptr;
     SDL_Renderer *renderer = nullptr;
@@ -46,6 +53,9 @@ struct App {
     bool uiDirty = true;
     Uint32 redrawEventType = 0;
     int popupStackSize = 0;
+    ThemeMode themeMode = ThemeMode::Auto;
+    bool darkTheme = true;
+    SDL_Color windowBackground{24, 24, 28, 255};
     UIContext ui;
     Button settingsButton;
     Dialog settingsDialog;
@@ -289,6 +299,158 @@ static SDL_Surface *loadTintedIcon(const std::string &path, int size, SDL_Color 
     return tinted;
 }
 
+static ThemeMode themeModeFromString(const std::string &value) {
+    std::string lower;
+    lower.reserve(value.size());
+    for (char c : value) {
+        lower.push_back((c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c);
+    }
+    if (lower == "light") {
+        return ThemeMode::Light;
+    }
+    if (lower == "dark") {
+        return ThemeMode::Dark;
+    }
+    return ThemeMode::Auto;
+}
+
+static const char *themeModeToString(ThemeMode mode) {
+    switch (mode) {
+    case ThemeMode::Light:
+        return "light";
+    case ThemeMode::Dark:
+        return "dark";
+    case ThemeMode::Auto:
+    default:
+        return "auto";
+    }
+}
+
+static bool resolveDarkTheme(ThemeMode mode) {
+    if (mode == ThemeMode::Light) {
+        return false;
+    }
+    if (mode == ThemeMode::Dark) {
+        return true;
+    }
+    return SDL_GetSystemTheme() != SDL_SYSTEM_THEME_LIGHT;
+}
+
+static SDL_Color themeColor(bool dark, SDL_Color darkColor, SDL_Color lightColor) { return dark ? darkColor : lightColor; }
+
+static void applyTheme(App *app, bool dark) {
+    app->darkTheme = dark;
+    app->windowBackground = themeColor(dark, {24, 24, 28, 255}, {242, 242, 245, 255});
+
+    auto &channelList = app->gui.channelList;
+    channelList.background = themeColor(dark, {28, 28, 32, 255}, {232, 232, 236, 255});
+    channelList.channelHoverColor = themeColor(dark, {52, 52, 60, 255}, {218, 220, 226, 255});
+    channelList.channelSelectedColor = themeColor(dark, {64, 78, 110, 255}, {190, 208, 238, 255});
+    channelList.userHoverColor = themeColor(dark, {60, 60, 68, 255}, {220, 222, 228, 255});
+    channelList.userSelectedColor = themeColor(dark, {64, 78, 110, 255}, {190, 208, 238, 255});
+    channelList.channelTextColor = themeColor(dark, {230, 230, 235, 255}, {40, 42, 48, 255});
+    channelList.textChannelColor = themeColor(dark, {140, 150, 175, 255}, {110, 114, 126, 255});
+    channelList.userNameColor = themeColor(dark, {205, 205, 212, 255}, {55, 58, 66, 255});
+    channelList.avatarColor = themeColor(dark, {120, 122, 132, 255}, {170, 173, 182, 255});
+
+    auto &chat = app->chat;
+    chat.background = themeColor(dark, {38, 38, 43, 255}, {250, 250, 252, 255});
+    chat.titleColor = themeColor(dark, {240, 240, 240, 255}, {32, 34, 40, 255});
+    chat.senderColor = themeColor(dark, {110, 170, 240, 255}, {40, 100, 190, 255});
+    chat.messageColor = themeColor(dark, {220, 220, 225, 255}, {50, 52, 60, 255});
+    chat.separatorColor = themeColor(dark, {60, 60, 66, 255}, {222, 224, 230, 255});
+    chat.emptyColor = themeColor(dark, {140, 140, 148, 255}, {130, 133, 142, 255});
+
+    auto &dialog = app->settingsDialog;
+    dialog.background = themeColor(dark, {45, 45, 50, 255}, {250, 250, 252, 255});
+    dialog.titleColor = themeColor(dark, {240, 240, 240, 255}, {32, 34, 40, 255});
+    dialog.sectionColor = themeColor(dark, {220, 220, 220, 255}, {55, 58, 66, 255});
+    dialog.separatorColor = themeColor(dark, {70, 70, 76, 255}, {222, 224, 230, 255});
+    dialog.navHoverColor = themeColor(dark, {65, 65, 72, 255}, {235, 236, 240, 255});
+    dialog.navSelectedColor = themeColor(dark, {90, 130, 200, 255}, {190, 208, 238, 255});
+
+    auto &connectDialog = app->connectDialog;
+    connectDialog.background = themeColor(dark, {45, 45, 50, 255}, {250, 250, 252, 255});
+    connectDialog.titleColor = themeColor(dark, {240, 240, 240, 255}, {32, 34, 40, 255});
+    connectDialog.labelColor = themeColor(dark, {190, 190, 195, 255}, {85, 88, 98, 255});
+
+    auto &screenshareDialog = app->screenshareDialog;
+    screenshareDialog.background = themeColor(dark, {45, 45, 50, 255}, {250, 250, 252, 255});
+    screenshareDialog.titleColor = themeColor(dark, {240, 240, 240, 255}, {32, 34, 40, 255});
+    screenshareDialog.messageColor = themeColor(dark, {190, 190, 195, 255}, {85, 88, 98, 255});
+
+    const SDL_Color buttonBackground = themeColor(dark, {60, 60, 60, 255}, {226, 228, 233, 255});
+    const SDL_Color buttonHoverBackground = themeColor(dark, {85, 85, 85, 255}, {210, 213, 220, 255});
+    const SDL_Color buttonText = themeColor(dark, {240, 240, 240, 255}, {32, 34, 40, 255});
+    auto themeButton = [&](Button &button) {
+        button.background = buttonBackground;
+        button.hoverBackground = buttonHoverBackground;
+        button.textColor = buttonText;
+    };
+    themeButton(app->settingsButton);
+    themeButton(app->connectButton);
+    themeButton(app->screenshareButton);
+    themeButton(app->chat.sendButton);
+    themeButton(app->connectDialog.connectButton);
+    themeButton(app->screenshareDialog.startButton);
+    themeButton(app->screenshareDialog.cancelButton);
+    app->fullscreenButton.background = {20, 20, 24, 190};
+    app->fullscreenButton.hoverBackground = {45, 45, 52, 220};
+    app->fullscreenButton.textColor = {240, 240, 240, 255};
+
+    const SDL_Color inputBackground = themeColor(dark, {32, 32, 38, 255}, {255, 255, 255, 255});
+    const SDL_Color inputBorder = themeColor(dark, {70, 70, 76, 255}, {198, 202, 210, 255});
+    const SDL_Color inputFocusedBorder = themeColor(dark, {90, 130, 200, 255}, {80, 125, 200, 255});
+    const SDL_Color inputText = themeColor(dark, {240, 240, 240, 255}, {30, 32, 38, 255});
+    const SDL_Color inputPlaceholder = themeColor(dark, {130, 130, 135, 255}, {140, 143, 152, 255});
+    const SDL_Color inputCursor = inputText;
+    const SDL_Color inputSelection = dark ? SDL_Color{90, 130, 200, 140} : SDL_Color{80, 125, 200, 90};
+    auto themeInput = [&](TextInput &input) {
+        input.background = inputBackground;
+        input.borderColor = inputBorder;
+        input.focusedBorderColor = inputFocusedBorder;
+        input.textColor = inputText;
+        input.placeholderColor = inputPlaceholder;
+        input.cursorColor = inputCursor;
+        input.selectionColor = inputSelection;
+    };
+    themeInput(app->chat.input);
+    themeInput(app->connectDialog.address);
+    themeInput(app->connectDialog.username);
+
+    const SDL_Color optionBackground = themeColor(dark, {40, 40, 46, 255}, {226, 228, 233, 255});
+    const SDL_Color optionHover = themeColor(dark, {55, 55, 62, 255}, {210, 213, 220, 255});
+    const SDL_Color optionSelected = themeColor(dark, {90, 130, 200, 255}, {80, 125, 200, 255});
+    const SDL_Color optionText = themeColor(dark, {220, 220, 225, 255}, {40, 42, 48, 255});
+    const SDL_Color optionSelectedText = {255, 255, 255, 255};
+    for (auto &section : dialog.sections) {
+        for (auto &row : section.optionRows) {
+            row.background = optionBackground;
+            row.hoverBackground = optionHover;
+            row.selectedBackground = optionSelected;
+            row.textColor = optionText;
+            row.selectedTextColor = optionSelectedText;
+        }
+    }
+
+    const int toolbarIconSize = (int)std::round(20.0f * app->scale);
+    const int sectionIconSize = (int)std::round(dialog.iconSize);
+    SDL_DestroySurface(app->settingsButton.icon);
+    app->settingsButton.icon = loadTintedIcon(assetPath("ui/icons/settings.svg"), toolbarIconSize, app->settingsButton.textColor);
+    SDL_DestroySurface(app->screenshareButton.icon);
+    app->screenshareButton.icon = loadTintedIcon(assetPath("ui/icons/monitor.svg"), toolbarIconSize, app->screenshareButton.textColor);
+    for (auto &section : dialog.sections) {
+        if (section.iconPath.empty()) {
+            continue;
+        }
+        SDL_DestroySurface(section.icon);
+        section.icon = loadTintedIcon(section.iconPath, sectionIconSize, dialog.sectionColor);
+    }
+
+    app->uiDirty = true;
+    app->needsRedraw = true;
+}
+
 static bool ensureUiSurface(App *app) {
     int w = 0, h = 0;
     SDL_GetWindowSize(app->window, &w, &h);
@@ -490,6 +652,11 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     ensureUiSurface(app.get());
 
     app->scale = main_scale;
+    const std::string savedTheme = app->config.getTheme();
+    app->themeMode = themeModeFromString(savedTheme);
+    if (themeModeToString(app->themeMode) != savedTheme) {
+        app->config.setTheme(themeModeToString(app->themeMode));
+    }
     app->gui.channelList.channelHeight = 30.0f * main_scale;
     app->gui.channelList.userHeight = 26.0f * main_scale;
     app->gui.channelList.userIndent = 22.0f * main_scale;
@@ -509,6 +676,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->settingsDialog.iconSize = 20.0f * main_scale;
     app->settingsDialog.sliderHeight = 20.0f * main_scale;
     app->settingsDialog.sliderWidth = 340.0f * main_scale;
+    app->settingsDialog.optionRowHeight = 36.0f * main_scale;
     app->settingsDialog.contentGap = 16.0f * main_scale;
     app->settingsDialog.navWidth = 180.0f * main_scale;
     app->settingsDialog.navItemHeight = 40.0f * main_scale;
@@ -516,7 +684,6 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->settingsDialog.navItemGap = 4.0f * main_scale;
 
     const int sectionIconSize = (int)app->settingsDialog.iconSize;
-    app->gui.channelList.avatarIcon = loadTintedIcon(assetPath("ui/icons/user.svg"), (int)app->gui.channelList.avatarSize, app->gui.channelList.userNameColor);
 
     app->chat.cornerRadius = 0.0f;
     app->chat.padding = 16.0f * main_scale;
@@ -534,17 +701,24 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 
     DialogSection appearance;
     appearance.title = "Appearance";
-    appearance.icon = loadTintedIcon(assetPath("ui/icons/wallpaper.svg"), sectionIconSize, app->settingsDialog.sectionColor);
-    appearance.sliders.push_back({{}, 0.7f});
-    appearance.sliders.push_back({{}, 0.4f});
+    appearance.iconPath = assetPath("ui/icons/wallpaper.svg");
+    appearance.icon = loadTintedIcon(appearance.iconPath, sectionIconSize, app->settingsDialog.sectionColor);
+    OptionRow themeRow;
+    themeRow.items = {"Light", "Dark", "Auto"};
+    themeRow.selected = (int)app->themeMode;
+    themeRow.gap = 8.0f * main_scale;
+    themeRow.cornerRadius = 6.0f * main_scale;
+    appearance.optionRows.push_back(std::move(themeRow));
 
     DialogSection audio;
     audio.title = "Audio";
-    audio.icon = loadTintedIcon(assetPath("ui/icons/headphones.svg"), sectionIconSize, app->settingsDialog.sectionColor);
+    audio.iconPath = assetPath("ui/icons/headphones.svg");
+    audio.icon = loadTintedIcon(audio.iconPath, sectionIconSize, app->settingsDialog.sectionColor);
 
     DialogSection screenshare;
     screenshare.title = "Screenshare";
-    screenshare.icon = loadTintedIcon(assetPath("ui/icons/monitor.svg"), sectionIconSize, app->settingsDialog.sectionColor);
+    screenshare.iconPath = assetPath("ui/icons/monitor.svg");
+    screenshare.icon = loadTintedIcon(screenshare.iconPath, sectionIconSize, app->settingsDialog.sectionColor);
 
     app->settingsDialog.sections.push_back(std::move(appearance));
     app->settingsDialog.sections.push_back(std::move(audio));
@@ -602,6 +776,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->fullscreenButton.background = {20, 20, 24, 190};
     app->fullscreenButton.hoverBackground = {45, 45, 52, 220};
 
+    applyTheme(app.get(), resolveDarkTheme(app->themeMode));
     layoutUi(app.get());
 
     app->network.setAuthManager(&app->auth);
@@ -648,7 +823,9 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
     updateScreenshareControls(app);
 
     if (app->uiDirty) {
-        SDL_FillSurfaceRect(app->ui.surface, nullptr, 0);
+        SDL_FillSurfaceRect(app->ui.surface, nullptr,
+                            SDL_MapSurfaceRGBA(app->ui.surface, app->windowBackground.r, app->windowBackground.g,
+                                               app->windowBackground.b, app->windowBackground.a));
         if (!(SDL_GetWindowFlags(app->window) & SDL_WINDOW_FULLSCREEN)) {
             app->gui.channelList.draw(app->ui);
             app->connectButton.draw(app->ui);
@@ -659,7 +836,7 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
         app->uiDirty = false;
     }
 
-    SDL_SetRenderDrawColor(app->renderer, 0, 0, 0, 255);
+    SDL_SetRenderDrawColor(app->renderer, app->windowBackground.r, app->windowBackground.g, app->windowBackground.b, 255);
     SDL_RenderClear(app->renderer);
     SDL_SetRenderDrawColor(app->renderer, 255, 255, 255, 255);
     SDL_RenderTexture(app->renderer, app->uiTexture, nullptr, nullptr);
@@ -802,6 +979,20 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
         }
     } else if (app->settingsDialog.open) {
         app->settingsDialog.handleEvent(*event);
+        for (auto &section : app->settingsDialog.sections) {
+            if (section.title != "Appearance" || section.optionRows.empty()) {
+                continue;
+            }
+            const int selectedTheme = section.optionRows.front().selected;
+            if (selectedTheme >= 0 && selectedTheme <= (int)ThemeMode::Auto) {
+                const ThemeMode newMode = (ThemeMode)selectedTheme;
+                if (newMode != app->themeMode) {
+                    app->themeMode = newMode;
+                    app->config.setTheme(themeModeToString(newMode));
+                    applyTheme(app, resolveDarkTheme(newMode));
+                }
+            }
+        }
     } else {
         // Non-modal chat panel
         if (app->chat.open) {
@@ -906,6 +1097,10 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
         app->connectDialog.username.selecting = false;
     }
 
+    if (event->type == SDL_EVENT_SYSTEM_THEME_CHANGED && app->themeMode == ThemeMode::Auto) {
+        applyTheme(app, resolveDarkTheme(app->themeMode));
+    }
+
     if (event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN) {
         app->fullscreenButton.iconGlyph = kRestoreGlyph;
     } else if (event->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
@@ -998,7 +1193,6 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     SDL_DestroyTexture(app->uiTexture);
     SDL_DestroySurface(app->settingsButton.icon);
     SDL_DestroySurface(app->screenshareButton.icon);
-    SDL_DestroySurface(app->gui.channelList.avatarIcon);
     TextInput::cleanupCursors();
     TTF_CloseFont(app->nerdFont);
     TTF_CloseFont(app->ui.font);

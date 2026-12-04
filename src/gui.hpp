@@ -53,6 +53,26 @@ struct Slider {
     void draw(const UIContext &ui) const;
 };
 
+struct OptionRow {
+    SDL_FRect rect{};
+    std::vector<std::string> items;
+    int selected = 0;
+    int hovered = -1;
+    float gap = 8.0f;
+    float cornerRadius = 6.0f;
+    SDL_Color background{40, 40, 46, 255};
+    SDL_Color hoverBackground{55, 55, 62, 255};
+    SDL_Color selectedBackground{90, 130, 200, 255};
+    SDL_Color textColor{220, 220, 225, 255};
+    SDL_Color selectedTextColor{255, 255, 255, 255};
+
+    bool handleEvent(const SDL_Event &event);
+    void draw(const UIContext &ui) const;
+
+  private:
+    int indexAt(float x, float y) const;
+};
+
 struct TextInput {
     SDL_FRect rect{};
     std::string text;
@@ -132,7 +152,6 @@ struct ChannelList {
     float topPadding = 12.0f;
     float cornerRadius = 8.0f;
     float rowRadius = 4.0f;
-    SDL_Surface *avatarIcon = nullptr;
 
     SDL_Color background{28, 28, 32, 255};
     SDL_Color channelHoverColor{52, 52, 60, 255};
@@ -142,6 +161,7 @@ struct ChannelList {
     SDL_Color channelTextColor{230, 230, 235, 255};
     SDL_Color textChannelColor{140, 150, 175, 255};
     SDL_Color userNameColor{205, 205, 212, 255};
+    SDL_Color avatarColor{120, 122, 132, 255};
 
     static bool isTextChannel(const std::string &name) { return !name.empty() && name[0] == '#'; }
 
@@ -182,10 +202,12 @@ struct ChatPanel {
 
 struct DialogSection {
     std::string title;
+    std::string iconPath;
     SDL_Surface *icon = nullptr;
     SDL_FRect header{};
     bool hovered = false;
     std::vector<Slider> sliders;
+    std::vector<OptionRow> optionRows;
 };
 
 struct Dialog {
@@ -201,6 +223,7 @@ struct Dialog {
     float iconSize = 20.0f;
     float sliderHeight = 20.0f;
     float sliderWidth = 0.0f;
+    float optionRowHeight = 36.0f;
     float contentGap = 12.0f;
     float navWidth = 180.0f;
     float navItemHeight = 40.0f;

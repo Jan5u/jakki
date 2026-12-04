@@ -144,12 +144,12 @@ void Config::setOutputDevice(const std::string &deviceId) {
 std::string Config::getTheme() const {
     auto sectionIt = data.find("Appearance");
     if (sectionIt == data.end()) {
-        return "Default";
+        return "auto";
     }
 
     auto keyIt = sectionIt->second.find("Theme");
     if (keyIt == sectionIt->second.end()) {
-        return "Default";
+        return "auto";
     }
 
     return keyIt->second;
@@ -278,7 +278,7 @@ void Config::createDefaultConfig() {
     file << "OutputDevice=\n";
     file << "\n";
     file << "[Appearance]\n";
-    file << "Theme=Default\n";
+    file << "Theme=auto\n";
     file << "\n";
     file << "[Decoder]\n";
     file << "Preferred=auto\n";
