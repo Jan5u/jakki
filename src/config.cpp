@@ -161,6 +161,26 @@ void Config::setTheme(const std::string &theme) {
     std::cout << "Theme set to: " << theme << std::endl;
 }
 
+std::string Config::getFontPath() const {
+    auto sectionIt = data.find("Appearance");
+    if (sectionIt == data.end()) {
+        return "";
+    }
+
+    auto keyIt = sectionIt->second.find("FontPath");
+    if (keyIt == sectionIt->second.end()) {
+        return "";
+    }
+
+    return keyIt->second;
+}
+
+void Config::setFontPath(const std::string &fontPath) {
+    data["Appearance"]["FontPath"] = fontPath;
+    save();
+    std::cout << "Font set to: " << fontPath << std::endl;
+}
+
 float Config::getVoiceGateThreshold() const {
     auto sectionIt = data.find("Audio");
     if (sectionIt == data.end()) return -40.0f;
@@ -279,6 +299,7 @@ void Config::createDefaultConfig() {
     file << "\n";
     file << "[Appearance]\n";
     file << "Theme=auto\n";
+    file << "FontPath=\n";
     file << "\n";
     file << "[Decoder]\n";
     file << "Preferred=auto\n";

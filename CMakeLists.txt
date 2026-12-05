@@ -393,8 +393,13 @@ if(NOT WIN32)
     )
 
     install(
-        DIRECTORY ${CMAKE_SOURCE_DIR}/ui/icons/
-        DESTINATION ui/icons
+        DIRECTORY ${CMAKE_SOURCE_DIR}/ui/fonts/
+        DESTINATION ui/fonts
+    )
+
+    install(
+        FILES ${CMAKE_SOURCE_DIR}/ui/images/icon-32.png
+        DESTINATION ui/images
     )
 
     install(
@@ -422,8 +427,13 @@ if(WIN32)
     )
 
     install(
-        DIRECTORY ${CMAKE_SOURCE_DIR}/ui/icons/
-        DESTINATION ui/icons
+        DIRECTORY ${CMAKE_SOURCE_DIR}/ui/fonts/
+        DESTINATION ui/fonts
+    )
+
+    install(
+        FILES ${CMAKE_SOURCE_DIR}/ui/images/icon-32.png
+        DESTINATION ui/images
     )
 
     install(

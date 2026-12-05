@@ -241,16 +241,6 @@ void Button::draw(const UIContext &ui) const {
         drawText(ui.surface, iconFont, iconGlyph, textColor, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f);
         return;
     }
-    if (icon) {
-        SDL_Rect dst{
-            (int)(rect.x + (rect.w - icon->w) * 0.5f),
-            (int)(rect.y + (rect.h - icon->h) * 0.5f),
-            icon->w,
-            icon->h,
-        };
-        SDL_BlitSurface(icon, nullptr, ui.surface, &dst);
-        return;
-    }
     drawText(ui.surface, ui.font, label, textColor, rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f);
 }
 
@@ -341,6 +331,283 @@ void OptionRow::draw(const UIContext &ui) const {
         fillRoundedRect(ui.surface, item, cornerRadius, background);
         drawText(ui.surface, ui.font, items[i], i == selected ? selectedTextColor : textColor, item.x + item.w * 0.5f,
                  item.y + item.h * 0.5f);
+    }
+}
+
+int Dropdown::visibleItems() const {
+    return std::min((int)items.size(), std::max(1, maxVisibleItems));
+}
+
+int Dropdown::maxScrollIndex() const {
+    return std::max(0, (int)items.size() - visibleItems());
+}
+
+bool Dropdown::scrollbarVisible() const {
+    return (int)items.size() > visibleItems();
+}
+
+void Dropdown::updateScrollThumb() {
+    if (!scrollbarVisible() || popupRect.h <= 0.0f) {
+        scrollTrackRect = {};
+        scrollThumbRect = {};
+        return;
+    }
+
+    const float margin = padding * 0.5f;
+    const float trackHeight = std::max(0.0f, popupRect.h - margin * 2.0f);
+    const float trackX = popupRect.x + popupRect.w - scrollbarWidth - margin;
+    scrollTrackRect = {trackX, popupRect.y + margin, scrollbarWidth, trackHeight};
+
+    const float ratio = (float)visibleItems() / (float)items.size();
+    const float thumbHeight = std::max(scrollbarWidth * 3.0f, trackHeight * ratio);
+    const int maxScroll = maxScrollIndex();
+    const float t = maxScroll > 0 ? (float)scrollIndex / (float)maxScroll : 0.0f;
+    scrollThumbRect = {trackX, popupRect.y + margin + (trackHeight - thumbHeight) * t, scrollbarWidth, thumbHeight};
+}
+
+void Dropdown::layoutPopup(const SDL_FRect &bounds) {
+    const float popupHeight = (float)visibleItems() * itemHeight;
+    popupRect = {rect.x, rect.y + rect.h + 2.0f, rect.w, popupHeight};
+
+    const float margin = padding * 0.5f;
+    const float minY = bounds.y + margin;
+    const float maxY = bounds.y + bounds.h - margin;
+    if (popupRect.y + popupRect.h > maxY) {
+        const float above = rect.y - 2.0f - popupHeight;
+        popupRect.y = above >= minY ? above : std::max(minY, maxY - popupHeight);
+    }
+
+    scrollIndex = std::clamp(scrollIndex, 0, maxScrollIndex());
+    updateScrollThumb();
+}
+
+void Dropdown::translate(float dx, float dy) {
+    auto move = [&](SDL_FRect &r) {
+        r.x += dx;
+        r.y += dy;
+    };
+    move(rect);
+    move(popupRect);
+    move(scrollTrackRect);
+    move(scrollThumbRect);
+}
+
+void Dropdown::scrollToIndex(int index) {
+    const int visible = visibleItems();
+    if (index < scrollIndex) {
+        scrollIndex = index;
+    } else if (index >= scrollIndex + visible) {
+        scrollIndex = index - visible + 1;
+    }
+    scrollIndex = std::clamp(scrollIndex, 0, maxScrollIndex());
+    updateScrollThumb();
+}
+
+int Dropdown::indexAt(float x, float y) const {
+    if (!open || !contains(popupRect, x, y) || itemHeight <= 0.0f) {
+        return -1;
+    }
+    if (scrollbarVisible() && contains(scrollTrackRect, x, y)) {
+        return -1;
+    }
+
+    const float contentWidth = popupRect.w - (scrollbarVisible() ? scrollbarWidth + padding : 1.0f);
+    if (x < popupRect.x + 1.0f || x > popupRect.x + contentWidth) {
+        return -1;
+    }
+
+    const int row = (int)((y - popupRect.y) / itemHeight);
+    if (row < 0 || row >= visibleItems()) {
+        return -1;
+    }
+    const int index = scrollIndex + row;
+    return index >= 0 && index < (int)items.size() ? index : -1;
+}
+
+bool Dropdown::handleEvent(const SDL_Event &event) {
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && open) {
+        open = false;
+        draggingScrollbar = false;
+        hovered = -1;
+        return true;
+    }
+
+    if (event.type == SDL_EVENT_MOUSE_WHEEL && open) {
+        if (contains(popupRect, event.wheel.mouse_x, event.wheel.mouse_y)) {
+            const int direction = event.wheel.y > 0.0f ? -1 : (event.wheel.y < 0.0f ? 1 : 0);
+            if (direction != 0) {
+                const int next = std::clamp(scrollIndex + direction * 3, 0, maxScrollIndex());
+                if (next != scrollIndex) {
+                    scrollIndex = next;
+                    updateScrollThumb();
+                }
+            }
+            return true;
+        }
+    }
+
+    if (event.type == SDL_EVENT_MOUSE_MOTION) {
+        if (draggingScrollbar && scrollbarVisible()) {
+            const float usable = scrollTrackRect.h - scrollThumbRect.h;
+            if (usable > 0.0f) {
+                const float pos = std::clamp(event.motion.y - dragOffset - scrollTrackRect.y, 0.0f, usable);
+                const int next = (int)std::round((pos / usable) * (float)maxScrollIndex());
+                if (next != scrollIndex) {
+                    scrollIndex = next;
+                    updateScrollThumb();
+                }
+            }
+            return true;
+        }
+
+        if (open) {
+            const int newHovered = indexAt(event.motion.x, event.motion.y);
+            const bool changedHover = newHovered != hovered;
+            hovered = newHovered;
+            if (changedHover || contains(popupRect, event.motion.x, event.motion.y) ||
+                contains(rect, event.motion.x, event.motion.y)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
+        if (!open) {
+            if (contains(rect, event.button.x, event.button.y)) {
+                open = true;
+                hovered = -1;
+                if (selected >= 0) {
+                    scrollToIndex(selected);
+                }
+                updateScrollThumb();
+                return true;
+            }
+            return false;
+        }
+
+        if (scrollbarVisible() && contains(scrollTrackRect, event.button.x, event.button.y)) {
+            if (contains(scrollThumbRect, event.button.x, event.button.y)) {
+                dragOffset = event.button.y - scrollThumbRect.y;
+            } else {
+                dragOffset = scrollThumbRect.h * 0.5f;
+                const float usable = scrollTrackRect.h - scrollThumbRect.h;
+                if (usable > 0.0f) {
+                    const float pos = std::clamp(event.button.y - dragOffset - scrollTrackRect.y, 0.0f, usable);
+                    scrollIndex = (int)std::round((pos / usable) * (float)maxScrollIndex());
+                    updateScrollThumb();
+                }
+            }
+            draggingScrollbar = true;
+            return true;
+        }
+
+        const int index = indexAt(event.button.x, event.button.y);
+        if (index >= 0) {
+            selected = index;
+            open = false;
+            hovered = -1;
+            draggingScrollbar = false;
+            changed = true;
+            return true;
+        }
+
+        if (contains(popupRect, event.button.x, event.button.y)) {
+            return true;
+        }
+
+        open = false;
+        hovered = -1;
+        draggingScrollbar = false;
+        return true;
+    }
+
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
+        if (draggingScrollbar) {
+            draggingScrollbar = false;
+            return true;
+        }
+        if (open) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void Dropdown::draw(const UIContext &ui) const {
+    if (!ui.surface) {
+        return;
+    }
+
+    fillRoundedRect(ui.surface, rect, cornerRadius, borderColor);
+    const SDL_FRect inner{rect.x + 1.0f, rect.y + 1.0f, rect.w - 2.0f, rect.h - 2.0f};
+    fillRoundedRect(ui.surface, inner, SDL_max(cornerRadius - 1.0f, 0.0f), background);
+
+    float textClipWidth = rect.w - 2.0f;
+    if (arrowFont && !arrowGlyph.empty()) {
+        int arrowWidth = 0;
+        int arrowHeight = 0;
+        if (TTF_GetStringSize(arrowFont, arrowGlyph.c_str(), 0, &arrowWidth, &arrowHeight)) {
+            textClipWidth -= (float)arrowWidth + padding;
+        }
+    }
+    SDL_Rect clip{(int)rect.x + 1, (int)rect.y + 1, (int)textClipWidth, (int)rect.h - 2};
+    SDL_Rect previous{};
+    const bool hadClip = SDL_GetSurfaceClipRect(ui.surface, &previous);
+    SDL_SetSurfaceClipRect(ui.surface, &clip);
+
+    const bool hasSelection = selected >= 0 && selected < (int)items.size();
+    drawTextCenteredY(ui.surface, ui.font, hasSelection ? items[selected] : emptyLabel,
+                      hasSelection ? textColor : placeholderColor, rect.x + padding, rect.y + rect.h * 0.5f);
+
+    SDL_SetSurfaceClipRect(ui.surface, hadClip ? &previous : nullptr);
+
+    if (arrowFont && !arrowGlyph.empty()) {
+        int arrowWidth = 0;
+        int arrowHeight = 0;
+        TTF_GetStringSize(arrowFont, arrowGlyph.c_str(), 0, &arrowWidth, &arrowHeight);
+        drawText(ui.surface, arrowFont, arrowGlyph, textColor, rect.x + rect.w - padding - arrowWidth * 0.5f, rect.y + rect.h * 0.5f);
+    }
+}
+
+void Dropdown::drawPopup(const UIContext &ui) const {
+    if (!open || !ui.surface || items.empty()) {
+        return;
+    }
+
+    fillRoundedRect(ui.surface, popupRect, cornerRadius, borderColor);
+    const SDL_FRect inner{popupRect.x + 1.0f, popupRect.y + 1.0f, popupRect.w - 2.0f, popupRect.h - 2.0f};
+    fillRoundedRect(ui.surface, inner, SDL_max(cornerRadius - 1.0f, 0.0f), popupBackground);
+
+    const bool showScrollbar = scrollbarVisible();
+    const float contentWidth = popupRect.w - (showScrollbar ? scrollbarWidth + padding : 0.0f);
+    SDL_Rect clip{(int)popupRect.x + 1, (int)popupRect.y + 1, (int)contentWidth, (int)popupRect.h - 2};
+    SDL_Rect previous{};
+    const bool hadClip = SDL_GetSurfaceClipRect(ui.surface, &previous);
+    SDL_SetSurfaceClipRect(ui.surface, &clip);
+
+    const int visible = visibleItems();
+    for (int i = 0; i < visible; ++i) {
+        const int index = scrollIndex + i;
+        if (index < 0 || index >= (int)items.size()) {
+            break;
+        }
+        SDL_FRect row{popupRect.x + 1.0f, popupRect.y + (float)i * itemHeight, contentWidth - 1.0f, itemHeight};
+        if (index == selected) {
+            fillRect(ui.surface, row, selectedBackground);
+        } else if (index == hovered) {
+            fillRect(ui.surface, row, hoverBackground);
+        }
+        drawTextCenteredY(ui.surface, ui.font, items[index], index == selected ? selectedTextColor : textColor,
+                          row.x + padding, row.y + row.h * 0.5f);
+    }
+
+    SDL_SetSurfaceClipRect(ui.surface, hadClip ? &previous : nullptr);
+
+    if (showScrollbar) {
+        fillRoundedRect(ui.surface, scrollTrackRect, scrollbarWidth * 0.5f, scrollTrackColor);
+        fillRoundedRect(ui.surface, scrollThumbRect, scrollbarWidth * 0.5f, scrollThumbColor);
     }
 }
 
@@ -768,9 +1035,18 @@ void Dialog::layout() {
             optionRow.rect = {contentX, contentY, width, optionRowHeight};
             contentY += optionRowHeight + contentGap;
         }
+        for (auto &dropdown : sections[selected].dropdowns) {
+            dropdown.rect = {contentX, contentY, width, optionRowHeight};
+            dropdown.layoutPopup(rect);
+            contentY += optionRowHeight + contentGap;
+        }
         for (auto &slider : sections[selected].sliders) {
             slider.rect = {contentX, contentY, width, sliderHeight};
             contentY += sliderHeight + contentGap;
+        }
+        for (auto &button : sections[selected].buttons) {
+            button.rect = {contentX, contentY, width, optionRowHeight};
+            contentY += optionRowHeight + contentGap;
         }
     }
 }
@@ -779,6 +1055,22 @@ void Dialog::handleEvent(const SDL_Event &event) {
     if (!open) {
         return;
     }
+
+    if (selected >= 0 && selected < (int)sections.size()) {
+        for (auto &dropdown : sections[selected].dropdowns) {
+            if (!dropdown.open) {
+                continue;
+            }
+            if (dropdown.handleEvent(event)) {
+                return;
+            }
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_WHEEL) {
+                return;
+            }
+        }
+    }
+
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
         open = false;
         return;
@@ -802,11 +1094,21 @@ void Dialog::handleEvent(const SDL_Event &event) {
         }
     }
     if (selected >= 0 && selected < (int)sections.size()) {
+        for (auto &dropdown : sections[selected].dropdowns) {
+            if (dropdown.handleEvent(event)) {
+                return;
+            }
+        }
         for (auto &optionRow : sections[selected].optionRows) {
             optionRow.handleEvent(event);
         }
         for (auto &slider : sections[selected].sliders) {
             slider.handleEvent(event);
+        }
+        for (auto &button : sections[selected].buttons) {
+            if (button.handleEvent(event)) {
+                activatedAction = button.action;
+            }
         }
     }
 }
@@ -832,14 +1134,9 @@ void Dialog::draw(const UIContext &ui) const {
             fillRoundedRect(ui.surface, item, itemRadius, navHoverColor);
         }
 
-        if (section.icon) {
-            SDL_Rect iconDst{
-                (int)(item.x + 12.0f),
-                (int)(item.y + (item.h - iconSize) * 0.5f),
-                (int)iconSize,
-                (int)iconSize,
-            };
-            SDL_BlitSurface(section.icon, nullptr, ui.surface, &iconDst);
+        if (section.iconFont && !section.iconGlyph.empty()) {
+            drawText(ui.surface, section.iconFont, section.iconGlyph, sectionColor,
+                     item.x + 12.0f + iconSize * 0.5f, item.y + item.h * 0.5f);
         }
 
         drawTextCenteredY(ui.surface, ui.font, section.title, sectionColor, item.x + 12.0f + iconSize + 12.0f, item.y + item.h * 0.5f);
@@ -852,11 +1149,30 @@ void Dialog::draw(const UIContext &ui) const {
             local.rect.y -= rect.y;
             local.draw(ui);
         }
+        for (const auto &dropdown : sections[selected].dropdowns) {
+            Dropdown local = dropdown;
+            local.translate(-rect.x, -rect.y);
+            local.draw(ui);
+        }
         for (const auto &slider : sections[selected].sliders) {
             Slider local = slider;
             local.rect.x -= rect.x;
             local.rect.y -= rect.y;
             local.draw(ui);
+        }
+        for (const auto &button : sections[selected].buttons) {
+            Button local = button;
+            local.rect.x -= rect.x;
+            local.rect.y -= rect.y;
+            local.draw(ui);
+        }
+        for (const auto &dropdown : sections[selected].dropdowns) {
+            if (!dropdown.open) {
+                continue;
+            }
+            Dropdown local = dropdown;
+            local.translate(-rect.x, -rect.y);
+            local.drawPopup(ui);
         }
     }
 }

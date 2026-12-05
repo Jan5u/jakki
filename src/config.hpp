@@ -21,6 +21,8 @@ class Config {
     void setOutputDevice(const std::string &deviceId);
     std::string getTheme() const;
     void setTheme(const std::string &theme);
+    std::string getFontPath() const;
+    void setFontPath(const std::string &fontPath);
     float getVoiceGateThreshold() const;
     void setVoiceGateThreshold(float thresholdDb);
     bool getVoiceGateEnabled() const;

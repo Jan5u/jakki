@@ -26,7 +26,6 @@ struct UIContext {
 struct Button {
     SDL_FRect rect{};
     std::string label;
-    SDL_Surface *icon = nullptr;
     std::string iconGlyph;
     TTF_Font *iconFont = nullptr;
     float cornerRadius = 6.0f;
@@ -35,6 +34,7 @@ struct Button {
     SDL_Color textColor{240, 240, 240, 255};
     bool hovered = false;
     bool held = false;
+    std::string action;
 
     bool handleEvent(const SDL_Event &event);
     void draw(const UIContext &ui) const;
@@ -71,6 +71,55 @@ struct OptionRow {
 
   private:
     int indexAt(float x, float y) const;
+};
+
+struct Dropdown {
+    SDL_FRect rect{};
+    SDL_FRect popupRect{};
+    SDL_FRect scrollTrackRect{};
+    SDL_FRect scrollThumbRect{};
+    std::vector<std::string> items;
+    std::vector<std::string> values;
+    int selected = -1;
+    int scrollIndex = 0;
+    int hovered = -1;
+    int maxVisibleItems = 9;
+    bool open = false;
+    bool changed = false;
+    bool draggingScrollbar = false;
+    float dragOffset = 0.0f;
+    float itemHeight = 30.0f;
+    float cornerRadius = 6.0f;
+    float padding = 10.0f;
+    float scrollbarWidth = 8.0f;
+    TTF_Font *arrowFont = nullptr;
+    std::string arrowGlyph;
+    std::string emptyLabel = "Select...";
+
+    SDL_Color background{40, 40, 46, 255};
+    SDL_Color hoverBackground{55, 55, 62, 255};
+    SDL_Color selectedBackground{90, 130, 200, 255};
+    SDL_Color textColor{220, 220, 225, 255};
+    SDL_Color selectedTextColor{255, 255, 255, 255};
+    SDL_Color placeholderColor{130, 130, 135, 255};
+    SDL_Color borderColor{70, 70, 76, 255};
+    SDL_Color popupBackground{32, 32, 38, 255};
+    SDL_Color scrollTrackColor{45, 45, 52, 255};
+    SDL_Color scrollThumbColor{110, 110, 120, 255};
+
+    void layoutPopup(const SDL_FRect &bounds);
+    void translate(float dx, float dy);
+    bool handleEvent(const SDL_Event &event);
+    void draw(const UIContext &ui) const;
+    void drawPopup(const UIContext &ui) const;
+
+  private:
+    int visibleItems() const;
+    int maxScrollIndex() const;
+    bool scrollbarVisible() const;
+    int indexAt(float x, float y) const;
+    void scrollToIndex(int index);
+    void updateScrollThumb();
 };
 
 struct TextInput {
@@ -202,12 +251,14 @@ struct ChatPanel {
 
 struct DialogSection {
     std::string title;
-    std::string iconPath;
-    SDL_Surface *icon = nullptr;
+    std::string iconGlyph;
+    TTF_Font *iconFont = nullptr;
     SDL_FRect header{};
     bool hovered = false;
     std::vector<Slider> sliders;
     std::vector<OptionRow> optionRows;
+    std::vector<Dropdown> dropdowns;
+    std::vector<Button> buttons;
 };
 
 struct Dialog {
@@ -239,6 +290,7 @@ struct Dialog {
     SDL_Color navSelectedColor{90, 130, 200, 255};
 
     std::vector<DialogSection> sections;
+    std::string activatedAction;
 
     void layout();
     void handleEvent(const SDL_Event &event);

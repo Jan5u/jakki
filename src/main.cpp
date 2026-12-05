@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,7 @@ struct App {
     SDL_Surface *controlsSurface = nullptr;
     SDL_Texture *controlsTexture = nullptr;
     TTF_Font *nerdFont = nullptr;
+    std::string uiFontPath;
     float scale = 1.0f;
 };
 
@@ -104,7 +106,7 @@ static const std::filesystem::path &assetRoot() {
         }
 
         for (std::filesystem::path dir = base;;) {
-            if (std::filesystem::exists(dir / "ui" / "icons")) {
+            if (std::filesystem::exists(dir / "ui" / "fonts") || std::filesystem::exists(dir / "ui" / "images")) {
                 return dir;
             }
             const std::filesystem::path parent = dir.parent_path();
@@ -123,69 +125,17 @@ static std::string assetPath(const std::string &relative) {
     return (assetRoot() / relative).string();
 }
 
-static std::filesystem::path defaultNerdFontPath() {
-    static const std::filesystem::path path = [] {
-        std::vector<std::filesystem::path> dirs;
-#ifdef _WIN32
-        if (const char *localAppData = std::getenv("LOCALAPPDATA")) {
-            dirs.emplace_back(std::filesystem::path(localAppData) / "Microsoft" / "Windows" / "Fonts");
-        }
-        if (const char *windir = std::getenv("WINDIR")) {
-            dirs.emplace_back(std::filesystem::path(windir) / "Fonts");
-        }
-#else
-        if (const char *home = std::getenv("HOME")) {
-            dirs.emplace_back(std::filesystem::path(home) / ".local" / "share" / "fonts");
-            dirs.emplace_back(std::filesystem::path(home) / ".fonts");
-        }
-        dirs.emplace_back("/usr/share/fonts");
-        dirs.emplace_back("/usr/local/share/fonts");
-#endif
-
-        for (const auto &dir : dirs) {
-            for (const char *name : {"SymbolsNerdFont-Regular.ttf", "SymbolsNerdFontMono-Regular.ttf", "SymbolsNerdFont-Regular.otf"}) {
-                if (std::filesystem::exists(dir / name)) {
-                    return dir / name;
-                }
-            }
-        }
-
-        auto toLower = [](char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; };
-        auto isNerdFont = [&](const std::string &filename) {
-            std::string lower;
-            lower.reserve(filename.size());
-            for (char c : filename) {
-                lower.push_back(toLower(c));
-            }
-            return lower.find("nerdfont") != std::string::npos &&
-                   (lower.find(".ttf") != std::string::npos || lower.find(".otf") != std::string::npos);
-        };
-
-        for (const auto &dir : dirs) {
-            std::error_code ec;
-            if (!std::filesystem::is_directory(dir, ec)) {
-                continue;
-            }
-            for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
-                 it != end; it.increment(ec)) {
-                if (ec) {
-                    ec.clear();
-                    continue;
-                }
-                std::error_code fileError;
-                if (it->is_regular_file(fileError) && isNerdFont(it->path().filename().string())) {
-                    return it->path();
-                }
-            }
-        }
-
-        return std::filesystem::path{};
-    }();
-    return path;
+static std::filesystem::path bundledNerdFontPath() {
+    return assetRoot() / "ui" / "fonts" / "OpenMonoNerd-Regular.ttf";
 }
 
 static constexpr const char *kFullscreenGlyph = "\xEF\x81\xA5"; // nf-fa-expand
 static constexpr const char *kRestoreGlyph = "\xEF\x81\xA6";    // nf-fa-compress
+static constexpr const char *kSettingsGlyph = "\xEF\x80\x93";   // nf-fa-gear
+static constexpr const char *kMonitorGlyph = "\xF3\xB0\x8D\xB9";   // nf-md-monitor (U+F0379)
+static constexpr const char *kAppearanceGlyph = "\xEF\x80\xBE"; // nf-fa-picture-o
+static constexpr const char *kAudioGlyph = "\xEF\x80\xA5";      // nf-fa-headphones
+static constexpr const char *kCaretDownGlyph = "\xEF\x83\x97";  // nf-fa-caret-down
 
 static constexpr Uint64 kControlsIdleMs = 1800;
 static constexpr float kControlsFadeSeconds = 0.18f;
@@ -334,39 +284,195 @@ static std::filesystem::path defaultFontPath() {
 #endif
 }
 
-static SDL_Surface *loadTintedIcon(const std::string &path, int size, SDL_Color color) {
-    SDL_IOStream *io = SDL_IOFromFile(path.c_str(), "rb");
-    if (!io) {
-        SDL_Log("Failed to open icon %s: %s", path.c_str(), SDL_GetError());
-        return nullptr;
-    }
-    SDL_Surface *icon = IMG_LoadSizedSVG_IO(io, size, size);
-    SDL_CloseIO(io);
-    if (!icon) {
-        SDL_Log("Failed to load icon %s: %s", path.c_str(), SDL_GetError());
-        return nullptr;
+static bool loadUiFont(App *app, const std::string &path) {
+    TTF_Font *font = TTF_OpenFont(path.c_str(), 16.0f * app->scale);
+    if (!font) {
+        SDL_Log("Failed to open UI font %s: %s", path.c_str(), SDL_GetError());
+        return false;
     }
 
-    SDL_Surface *tinted = SDL_ConvertSurface(icon, SDL_PIXELFORMAT_ARGB8888);
-    SDL_DestroySurface(icon);
-    if (!tinted) {
-        return nullptr;
+    if (app->ui.font) {
+        TTF_CloseFont(app->ui.font);
     }
+    app->ui.font = font;
+    app->chat.input.font = font;
+    app->connectDialog.address.font = font;
+    app->connectDialog.username.font = font;
+    return true;
+}
 
-    SDL_LockSurface(tinted);
-    Uint32 *pixels = (Uint32 *)tinted->pixels;
-    const int pitch = tinted->pitch / (int)sizeof(Uint32);
-    for (int y = 0; y < tinted->h; ++y) {
-        for (int x = 0; x < tinted->w; ++x) {
-            Uint32 *pixel = &pixels[y * pitch + x];
-            Uint8 alpha = (Uint8)(*pixel >> 24);
-            *pixel = SDL_MapSurfaceRGBA(tinted, color.r, color.g, color.b, (Uint8)(alpha * color.a / 255));
+static std::string toLowerString(std::string value) {
+    for (char &c : value) {
+        if (c >= 'A' && c <= 'Z') {
+            c = (char)(c - 'A' + 'a');
         }
     }
-    SDL_UnlockSurface(tinted);
+    return value;
+}
 
-    SDL_SetSurfaceBlendMode(tinted, SDL_BLENDMODE_BLEND);
-    return tinted;
+static std::vector<std::filesystem::path> fontDirectories() {
+    std::vector<std::filesystem::path> dirs;
+#ifdef _WIN32
+    if (const char *windir = std::getenv("WINDIR")) {
+        dirs.emplace_back(std::filesystem::path(reinterpret_cast<const char8_t *>(windir)) / "Fonts");
+    } else {
+        dirs.emplace_back("C:/Windows/Fonts");
+    }
+    if (const char *localAppData = std::getenv("LOCALAPPDATA")) {
+        dirs.emplace_back(std::filesystem::path(reinterpret_cast<const char8_t *>(localAppData)) / "Microsoft" / "Windows" / "Fonts");
+    }
+#elif defined(__APPLE__)
+    dirs.emplace_back("/System/Library/Fonts");
+    dirs.emplace_back("/System/Library/Fonts/Supplemental");
+    dirs.emplace_back("/Library/Fonts");
+    if (const char *home = std::getenv("HOME")) {
+        dirs.emplace_back(std::filesystem::path(reinterpret_cast<const char8_t *>(home)) / "Library" / "Fonts");
+    }
+#else
+    if (const char *xdgDataHome = std::getenv("XDG_DATA_HOME")) {
+        dirs.emplace_back(std::filesystem::path(reinterpret_cast<const char8_t *>(xdgDataHome)) / "fonts");
+    }
+    if (const char *home = std::getenv("HOME")) {
+        dirs.emplace_back(std::filesystem::path(reinterpret_cast<const char8_t *>(home)) / ".local" / "share" / "fonts");
+        dirs.emplace_back(std::filesystem::path(reinterpret_cast<const char8_t *>(home)) / ".fonts");
+    }
+    dirs.emplace_back("/usr/share/fonts");
+    dirs.emplace_back("/usr/local/share/fonts");
+#endif
+    return dirs;
+}
+
+struct FontEntry {
+    std::string label;
+    std::string path;
+};
+
+static bool samePath(const std::string &first, const std::string &second) {
+    std::error_code firstError;
+    std::error_code secondError;
+    const auto firstPath = std::filesystem::weakly_canonical(first, firstError);
+    const auto secondPath = std::filesystem::weakly_canonical(second, secondError);
+    return (firstError ? first : firstPath.string()) == (secondError ? second : secondPath.string());
+}
+
+static std::vector<FontEntry> discoverFonts() {
+    std::vector<FontEntry> entries;
+    std::set<std::string> seenPaths;
+    std::set<std::string> usedLabels;
+
+    auto addFont = [&](const std::filesystem::path &path, const std::string &label) {
+        std::error_code error;
+        const auto canonical = std::filesystem::weakly_canonical(path, error);
+        const std::string key = error ? path.string() : canonical.string();
+        if (!seenPaths.insert(key).second) {
+            return;
+        }
+        entries.push_back({label, path.string()});
+        usedLabels.insert(label);
+    };
+
+    const std::filesystem::path bundled = bundledNerdFontPath();
+    if (std::filesystem::exists(bundled)) {
+        addFont(bundled, "OpenMono Nerd (Bundled)");
+    }
+
+    struct SystemFont {
+        std::string label;
+        std::filesystem::path path;
+    };
+    std::vector<SystemFont> systemFonts;
+
+    for (const auto &dir : fontDirectories()) {
+        std::error_code error;
+        if (!std::filesystem::is_directory(dir, error)) {
+            continue;
+        }
+        for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, error), end;
+             it != end; it.increment(error)) {
+            if (error) {
+                error.clear();
+                continue;
+            }
+            std::error_code fileError;
+            if (!it->is_regular_file(fileError)) {
+                continue;
+            }
+            const std::string extension = toLowerString(it->path().extension().string());
+            if (extension != ".ttf" && extension != ".otf" && extension != ".ttc" && extension != ".otc") {
+                continue;
+            }
+            systemFonts.push_back({it->path().stem().string(), it->path()});
+        }
+    }
+
+    std::sort(systemFonts.begin(), systemFonts.end(), [](const SystemFont &first, const SystemFont &second) {
+        const std::string firstLabel = toLowerString(first.label);
+        const std::string secondLabel = toLowerString(second.label);
+        if (firstLabel != secondLabel) {
+            return firstLabel < secondLabel;
+        }
+        return first.path.string() < second.path.string();
+    });
+
+    for (const auto &font : systemFonts) {
+        std::string label = font.label;
+        if (usedLabels.count(label)) {
+            const std::string parent = font.path.parent_path().filename().string();
+            label += parent.empty() ? " (System)" : " (" + parent + ")";
+            int suffix = 2;
+            while (usedLabels.count(label)) {
+                label = font.label + " (" + (parent.empty() ? std::string("System") : parent) + " " + std::to_string(suffix++) + ")";
+            }
+        }
+        addFont(font.path, label);
+    }
+
+    return entries;
+}
+
+static Dropdown *fontDropdown(App *app) {
+    for (auto &section : app->settingsDialog.sections) {
+        if (section.title == "Appearance" && !section.dropdowns.empty()) {
+            return &section.dropdowns.front();
+        }
+    }
+    return nullptr;
+}
+
+static void syncFontDropdown(App *app) {
+    Dropdown *dropdown = fontDropdown(app);
+    if (!dropdown) {
+        return;
+    }
+
+    const std::string current = app->uiFontPath.empty() ? defaultFontPath().string() : app->uiFontPath;
+    dropdown->selected = -1;
+    for (int i = 0; i < (int)dropdown->values.size(); ++i) {
+        if (samePath(dropdown->values[i], current)) {
+            dropdown->selected = i;
+            break;
+        }
+    }
+    if (dropdown->selected < 0 && !dropdown->values.empty()) {
+        dropdown->selected = 0;
+    }
+}
+
+static void applySelectedFont(App *app, Dropdown &dropdown) {
+    if (dropdown.selected < 0 || dropdown.selected >= (int)dropdown.values.size()) {
+        return;
+    }
+
+    const std::string path = dropdown.values[dropdown.selected];
+    if (!loadUiFont(app, path)) {
+        syncFontDropdown(app);
+        return;
+    }
+
+    app->uiFontPath = path;
+    app->config.setFontPath(path);
+    app->needsRedraw = true;
+    app->uiDirty = true;
 }
 
 static ThemeMode themeModeFromString(const std::string &value) {
@@ -501,20 +607,24 @@ static void applyTheme(App *app, bool dark) {
             row.textColor = optionText;
             row.selectedTextColor = optionSelectedText;
         }
-    }
-
-    const int toolbarIconSize = (int)std::round(20.0f * app->scale);
-    const int sectionIconSize = (int)std::round(dialog.iconSize);
-    SDL_DestroySurface(app->settingsButton.icon);
-    app->settingsButton.icon = loadTintedIcon(assetPath("ui/icons/settings.svg"), toolbarIconSize, app->settingsButton.textColor);
-    SDL_DestroySurface(app->screenshareButton.icon);
-    app->screenshareButton.icon = loadTintedIcon(assetPath("ui/icons/monitor.svg"), toolbarIconSize, app->screenshareButton.textColor);
-    for (auto &section : dialog.sections) {
-        if (section.iconPath.empty()) {
-            continue;
+        for (auto &button : section.buttons) {
+            button.background = buttonBackground;
+            button.hoverBackground = buttonHoverBackground;
+            button.textColor = buttonText;
         }
-        SDL_DestroySurface(section.icon);
-        section.icon = loadTintedIcon(section.iconPath, sectionIconSize, dialog.sectionColor);
+        for (auto &dropdown : section.dropdowns) {
+            dropdown.background = optionBackground;
+            dropdown.hoverBackground = optionHover;
+            dropdown.selectedBackground = optionSelected;
+            dropdown.textColor = optionText;
+            dropdown.selectedTextColor = optionSelectedText;
+            dropdown.borderColor = inputBorder;
+            dropdown.placeholderColor = inputPlaceholder;
+            dropdown.popupBackground = inputBackground;
+            dropdown.scrollTrackColor = themeColor(dark, {50, 50, 57, 255}, {214, 216, 222, 255});
+            dropdown.scrollThumbColor = themeColor(dark, {110, 110, 120, 255}, {150, 153, 162, 255});
+            dropdown.arrowFont = app->nerdFont;
+        }
     }
 
     app->uiDirty = true;
@@ -714,14 +824,26 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     SDL_ShowWindow(app->window);
 
     TTF_Init();
-    const std::string fontPath = defaultFontPath().string();
-    app->ui.font = TTF_OpenFont(fontPath.c_str(), 16.0f * main_scale);
-    if (!app->ui.font) {
-        SDL_Log("Failed to open font %s: %s", fontPath.c_str(), SDL_GetError());
+    app->scale = main_scale;
+
+    app->uiFontPath = app->config.getFontPath();
+    if (!app->uiFontPath.empty() && !loadUiFont(app.get(), app->uiFontPath)) {
+        SDL_Log("Configured UI font could not be loaded; falling back to default");
+        app->uiFontPath.clear();
+        app->config.setFontPath("");
+    }
+    if (app->ui.font == nullptr) {
+        if (!loadUiFont(app.get(), defaultFontPath().string())) {
+            loadUiFont(app.get(), bundledNerdFontPath().string());
+        }
     }
     ensureUiSurface(app.get());
 
-    app->scale = main_scale;
+    const std::filesystem::path nerdFontPath = bundledNerdFontPath();
+    app->nerdFont = TTF_OpenFont(nerdFontPath.string().c_str(), 20.0f * main_scale);
+    if (!app->nerdFont) {
+        SDL_Log("Failed to open bundled Nerd Font %s: %s", nerdFontPath.string().c_str(), SDL_GetError());
+    }
     const std::string savedTheme = app->config.getTheme();
     app->themeMode = themeModeFromString(savedTheme);
     if (themeModeToString(app->themeMode) != savedTheme) {
@@ -735,8 +857,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->gui.channelList.topPadding = 12.0f * main_scale;
     app->gui.channelList.cornerRadius = 0.0f;
     app->gui.channelList.rowRadius = 4.0f * main_scale;
-    app->settingsButton.icon =
-        loadTintedIcon(assetPath("ui/icons/settings.svg"), (int)(20.0f * main_scale), app->settingsButton.textColor);
+    app->settingsButton.iconFont = app->nerdFont;
+    app->settingsButton.iconGlyph = kSettingsGlyph;
 
     app->settingsDialog.title = "Settings";
     app->settingsDialog.cornerRadius = 10.0f * main_scale;
@@ -752,8 +874,6 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->settingsDialog.navItemHeight = 40.0f * main_scale;
     app->settingsDialog.navPadding = 12.0f * main_scale;
     app->settingsDialog.navItemGap = 4.0f * main_scale;
-
-    const int sectionIconSize = (int)app->settingsDialog.iconSize;
 
     app->chat.cornerRadius = 0.0f;
     app->chat.padding = 16.0f * main_scale;
@@ -771,8 +891,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 
     DialogSection appearance;
     appearance.title = "Appearance";
-    appearance.iconPath = assetPath("ui/icons/wallpaper.svg");
-    appearance.icon = loadTintedIcon(appearance.iconPath, sectionIconSize, app->settingsDialog.sectionColor);
+    appearance.iconFont = app->nerdFont;
+    appearance.iconGlyph = kAppearanceGlyph;
     OptionRow themeRow;
     themeRow.items = {"Light", "Dark", "Auto"};
     themeRow.selected = (int)app->themeMode;
@@ -780,19 +900,35 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     themeRow.cornerRadius = 6.0f * main_scale;
     appearance.optionRows.push_back(std::move(themeRow));
 
+    Dropdown fontPicker;
+    fontPicker.arrowFont = app->nerdFont;
+    fontPicker.arrowGlyph = kCaretDownGlyph;
+    fontPicker.cornerRadius = 6.0f * main_scale;
+    fontPicker.itemHeight = 30.0f * main_scale;
+    fontPicker.padding = 10.0f * main_scale;
+    fontPicker.scrollbarWidth = 8.0f * main_scale;
+    fontPicker.maxVisibleItems = 9;
+    const std::vector<FontEntry> fonts = discoverFonts();
+    for (const auto &font : fonts) {
+        fontPicker.items.push_back(font.label);
+        fontPicker.values.push_back(font.path);
+    }
+    appearance.dropdowns.push_back(std::move(fontPicker));
+
     DialogSection audio;
     audio.title = "Audio";
-    audio.iconPath = assetPath("ui/icons/headphones.svg");
-    audio.icon = loadTintedIcon(audio.iconPath, sectionIconSize, app->settingsDialog.sectionColor);
+    audio.iconFont = app->nerdFont;
+    audio.iconGlyph = kAudioGlyph;
 
     DialogSection screenshare;
     screenshare.title = "Screenshare";
-    screenshare.iconPath = assetPath("ui/icons/monitor.svg");
-    screenshare.icon = loadTintedIcon(screenshare.iconPath, sectionIconSize, app->settingsDialog.sectionColor);
+    screenshare.iconFont = app->nerdFont;
+    screenshare.iconGlyph = kMonitorGlyph;
 
     app->settingsDialog.sections.push_back(std::move(appearance));
     app->settingsDialog.sections.push_back(std::move(audio));
     app->settingsDialog.sections.push_back(std::move(screenshare));
+    syncFontDropdown(app.get());
 
     app->connectButton = {{}, "Connect"};
 
@@ -817,7 +953,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->connectDialog.connectButton = {{}, "Connect"};
     app->connectDialog.connectButton.cornerRadius = 6.0f * main_scale;
 
-    app->screenshareButton.icon = loadTintedIcon(assetPath("ui/icons/monitor.svg"), (int)(20.0f * main_scale), app->settingsButton.textColor);
+    app->screenshareButton.iconFont = app->nerdFont;
+    app->screenshareButton.iconGlyph = kMonitorGlyph;
     app->screenshareDialog.cornerRadius = 10.0f * main_scale;
     app->screenshareDialog.padding = 24.0f * main_scale;
     app->screenshareDialog.titleArea = 56.0f * main_scale;
@@ -830,15 +967,6 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->screenshareDialog.cancelButton = {{}, "Cancel"};
     app->screenshareDialog.cancelButton.cornerRadius = 6.0f * main_scale;
 
-    const std::filesystem::path nerdFontPath = defaultNerdFontPath();
-    if (!nerdFontPath.empty()) {
-        app->nerdFont = TTF_OpenFont(nerdFontPath.string().c_str(), 20.0f * main_scale);
-        if (!app->nerdFont) {
-            SDL_Log("Failed to open system Nerd Font %s: %s", nerdFontPath.string().c_str(), SDL_GetError());
-        }
-    } else {
-        SDL_Log("No system Nerd Font found; fullscreen button will use text label");
-    }
     app->fullscreenButton = {{}, "Fullscreen"};
     app->fullscreenButton.iconFont = app->nerdFont;
     app->fullscreenButton.iconGlyph = kFullscreenGlyph;
@@ -1052,6 +1180,11 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
         }
     } else if (app->settingsDialog.open) {
         app->settingsDialog.handleEvent(*event);
+        if (Dropdown *dropdown = fontDropdown(app); dropdown && dropdown->changed) {
+            dropdown->changed = false;
+            applySelectedFont(app, *dropdown);
+        }
+        app->settingsDialog.activatedAction.clear();
         for (auto &section : app->settingsDialog.sections) {
             if (section.title != "Appearance" || section.optionRows.empty()) {
                 continue;
@@ -1258,9 +1391,6 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
         SDL_DestroyTray(app->tray);
         app->tray = nullptr;
     }
-    for (auto &section : app->settingsDialog.sections) {
-        SDL_DestroySurface(section.icon);
-    }
     SDL_DestroyTexture(app->dialogTexture);
     SDL_DestroySurface(app->dialogSurface);
     SDL_DestroyTexture(app->connectTexture);
@@ -1273,8 +1403,6 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     SDL_DestroyTexture(app->controlsTexture);
     SDL_DestroySurface(app->controlsSurface);
     SDL_DestroyTexture(app->uiTexture);
-    SDL_DestroySurface(app->settingsButton.icon);
-    SDL_DestroySurface(app->screenshareButton.icon);
     TextInput::cleanupCursors();
     TTF_CloseFont(app->nerdFont);
     TTF_CloseFont(app->ui.font);
