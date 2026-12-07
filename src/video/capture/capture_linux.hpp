@@ -5,7 +5,6 @@
 #include "../encode/encoder_vulkan.hpp"
 
 #include <memory>
-#include <print>
 #include <thread>
 #include <atomic>
 #include <mutex>

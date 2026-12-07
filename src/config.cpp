@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "log.hpp"
 
 Config::Config() {
     std::filesystem::path configDir;
@@ -8,7 +9,7 @@ Config::Config() {
     if (appData && appData[0] != '\0') {
         configDir = std::filesystem::path(appData) / "jakki";
     } else {
-        std::cerr << "APPDATA environment variable not set" << std::endl;
+        logError("APPDATA environment variable not set");
         return;
     }
 #else
@@ -18,7 +19,7 @@ Config::Config() {
     } else {
         const char *home = std::getenv("HOME");
         if (!home) {
-            std::cerr << "HOME environment variable not set\n";
+            logError("HOME environment variable not set");
             return;
         }
         configDir = std::filesystem::path(home) / ".config" / "jakki";
@@ -38,13 +39,13 @@ Config::Config() {
 
 void Config::load() {
     if (!std::filesystem::exists(configPath)) {
-        std::cout << "Config file not found: " << configPath << std::endl;
+        logInfo("Config file not found: {}", configPath.string());
         return;
     }
 
     std::ifstream file(configPath);
     if (!file.is_open()) {
-        std::cerr << "Failed to open config file: " << configPath << std::endl;
+        logError("Failed to open config file: {}", configPath.string());
         return;
     }
 
@@ -78,13 +79,13 @@ void Config::load() {
         }
     }
 
-    std::cout << "Config loaded from: " << configPath << std::endl;
+    logInfo("Config loaded from: {}", configPath.string());
 }
 
 void Config::save() {
     std::ofstream file(configPath);
     if (!file.is_open()) {
-        std::cerr << "Failed to save config file: " << configPath << std::endl;
+        logError("Failed to save config file: {}", configPath.string());
         return;
     }
 
@@ -98,7 +99,7 @@ void Config::save() {
 
     file.close();
 
-    std::cout << "Config saved to: " << configPath << std::endl;
+    logInfo("Config saved to: {}", configPath.string());
 }
 
 std::string Config::getInputDevice() const {
@@ -132,13 +133,13 @@ std::string Config::getOutputDevice() const {
 void Config::setInputDevice(const std::string &deviceId) {
     data["Audio"]["InputDevice"] = deviceId;
     save();
-    std::cout << "Input device set to: " << deviceId << std::endl;
+    logInfo("Input device set to: {}", deviceId);
 }
 
 void Config::setOutputDevice(const std::string &deviceId) {
     data["Audio"]["OutputDevice"] = deviceId;
     save();
-    std::cout << "Output device set to: " << deviceId << std::endl;
+    logInfo("Output device set to: {}", deviceId);
 }
 
 std::string Config::getTheme() const {
@@ -158,7 +159,7 @@ std::string Config::getTheme() const {
 void Config::setTheme(const std::string &theme) {
     data["Appearance"]["Theme"] = theme;
     save();
-    std::cout << "Theme set to: " << theme << std::endl;
+    logInfo("Theme set to: {}", theme);
 }
 
 std::string Config::getFontPath() const {
@@ -178,7 +179,7 @@ std::string Config::getFontPath() const {
 void Config::setFontPath(const std::string &fontPath) {
     data["Appearance"]["FontPath"] = fontPath;
     save();
-    std::cout << "Font set to: " << fontPath << std::endl;
+    logInfo("Font set to: {}", fontPath);
 }
 
 float Config::getVoiceGateThreshold() const {
@@ -208,6 +209,34 @@ bool Config::getVoiceGateEnabled() const {
 
 void Config::setVoiceGateEnabled(bool enabled) {
     data["Audio"]["VoiceGateEnabled"] = enabled ? "1" : "0";
+    save();
+}
+
+static float readVolume(const std::map<std::string, std::map<std::string, std::string>> &data, const char *key) {
+    auto sectionIt = data.find("Audio");
+    if (sectionIt == data.end())
+        return 1.0f;
+    auto keyIt = sectionIt->second.find(key);
+    if (keyIt == sectionIt->second.end())
+        return 1.0f;
+    try {
+        return std::stof(keyIt->second);
+    } catch (...) {
+        return 1.0f;
+    }
+}
+
+float Config::getInputVolume() const { return readVolume(data, "InputVolume"); }
+
+void Config::setInputVolume(float volume) {
+    data["Audio"]["InputVolume"] = std::to_string(volume);
+    save();
+}
+
+float Config::getOutputVolume() const { return readVolume(data, "OutputVolume"); }
+
+void Config::setOutputVolume(float volume) {
+    data["Audio"]["OutputVolume"] = std::to_string(volume);
     save();
 }
 
@@ -289,7 +318,7 @@ void Config::setPreferredDecoder(const std::string &decoder) {
 void Config::createDefaultConfig() {
     std::ofstream file(configPath);
     if (!file.is_open()) {
-        std::cerr << "Failed to create config file: " << configPath << std::endl;
+        logError("Failed to create config file: {}", configPath.string());
         return;
     }
 
@@ -307,7 +336,7 @@ void Config::createDefaultConfig() {
 
     file.close();
 
-    std::cout << "Created default config file: " << configPath << std::endl;
+    logInfo("Created default config file: {}", configPath.string());
 }
 
 std::string Config::trim(const std::string &str) const {

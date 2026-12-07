@@ -43,6 +43,8 @@ struct Button {
 struct Slider {
     SDL_FRect rect{};
     float value = 0.5f;
+    std::string label;
+    bool changed = false;
     SDL_Color trackColor{50, 50, 50, 255};
     SDL_Color fillColor{90, 130, 200, 255};
     SDL_Color knobColor{230, 230, 230, 255};
@@ -55,6 +57,7 @@ struct Slider {
 
 struct OptionRow {
     SDL_FRect rect{};
+    std::string label;
     std::vector<std::string> items;
     int selected = 0;
     int hovered = -1;
@@ -95,6 +98,7 @@ struct Dropdown {
     TTF_Font *arrowFont = nullptr;
     std::string arrowGlyph;
     std::string emptyLabel = "Select...";
+    std::string label;
 
     SDL_Color background{40, 40, 46, 255};
     SDL_Color hoverBackground{55, 55, 62, 255};
@@ -249,6 +253,12 @@ struct ChatPanel {
     void draw(const UIContext &ui) const;
 };
 
+struct DialogItem {
+    enum class Kind { OptionRow, Dropdown, Slider, Button };
+    Kind kind;
+    int index;
+};
+
 struct DialogSection {
     std::string title;
     std::string iconGlyph;
@@ -259,6 +269,7 @@ struct DialogSection {
     std::vector<OptionRow> optionRows;
     std::vector<Dropdown> dropdowns;
     std::vector<Button> buttons;
+    std::vector<DialogItem> order;
 };
 
 struct Dialog {
@@ -276,6 +287,7 @@ struct Dialog {
     float sliderWidth = 0.0f;
     float optionRowHeight = 36.0f;
     float contentGap = 12.0f;
+    float labelHeight = 22.0f;
     float navWidth = 180.0f;
     float navItemHeight = 40.0f;
     float navPadding = 12.0f;

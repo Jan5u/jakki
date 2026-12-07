@@ -6,7 +6,6 @@
 #include <mutex>
 #include <queue>
 #include <condition_variable>
-#include <print>
 
 
 #include <SDL3/SDL.h>

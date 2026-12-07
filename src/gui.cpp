@@ -1,7 +1,6 @@
 #include "gui.hpp"
 #include <algorithm>
 #include <cmath>
-#include <print>
 
 namespace {
 
@@ -1031,22 +1030,50 @@ void Dialog::layout() {
     if (selected >= 0 && selected < (int)sections.size()) {
         const float available = rect.w - (navWidth + padding) - padding;
         const float width = sliderWidth > 0.0f ? std::min(sliderWidth, available) : available;
-        for (auto &optionRow : sections[selected].optionRows) {
-            optionRow.rect = {contentX, contentY, width, optionRowHeight};
-            contentY += optionRowHeight + contentGap;
+        DialogSection &section = sections[selected];
+        std::vector<DialogItem> order = section.order;
+        if (order.empty()) {
+            using Kind = DialogItem::Kind;
+            for (int i = 0; i < (int)section.optionRows.size(); ++i) order.push_back({Kind::OptionRow, i});
+            for (int i = 0; i < (int)section.dropdowns.size(); ++i) order.push_back({Kind::Dropdown, i});
+            for (int i = 0; i < (int)section.sliders.size(); ++i) order.push_back({Kind::Slider, i});
+            for (int i = 0; i < (int)section.buttons.size(); ++i) order.push_back({Kind::Button, i});
         }
-        for (auto &dropdown : sections[selected].dropdowns) {
-            dropdown.rect = {contentX, contentY, width, optionRowHeight};
-            dropdown.layoutPopup(rect);
-            contentY += optionRowHeight + contentGap;
-        }
-        for (auto &slider : sections[selected].sliders) {
-            slider.rect = {contentX, contentY, width, sliderHeight};
-            contentY += sliderHeight + contentGap;
-        }
-        for (auto &button : sections[selected].buttons) {
-            button.rect = {contentX, contentY, width, optionRowHeight};
-            contentY += optionRowHeight + contentGap;
+
+        auto place = [&](SDL_FRect &r, const std::string &label, float height) {
+            if (!label.empty()) {
+                contentY += labelHeight;
+            }
+            r = {contentX, contentY, width, height};
+            contentY += height + contentGap;
+        };
+        for (const DialogItem &item : order) {
+            switch (item.kind) {
+            case DialogItem::Kind::OptionRow:
+                if (item.index >= 0 && item.index < (int)section.optionRows.size()) {
+                    OptionRow &row = section.optionRows[item.index];
+                    place(row.rect, row.label, optionRowHeight);
+                }
+                break;
+            case DialogItem::Kind::Dropdown:
+                if (item.index >= 0 && item.index < (int)section.dropdowns.size()) {
+                    Dropdown &dropdown = section.dropdowns[item.index];
+                    place(dropdown.rect, dropdown.label, optionRowHeight);
+                    dropdown.layoutPopup(rect);
+                }
+                break;
+            case DialogItem::Kind::Slider:
+                if (item.index >= 0 && item.index < (int)section.sliders.size()) {
+                    Slider &slider = section.sliders[item.index];
+                    place(slider.rect, slider.label, sliderHeight);
+                }
+                break;
+            case DialogItem::Kind::Button:
+                if (item.index >= 0 && item.index < (int)section.buttons.size()) {
+                    place(section.buttons[item.index].rect, {}, optionRowHeight);
+                }
+                break;
+            }
         }
     }
 }
@@ -1103,7 +1130,9 @@ void Dialog::handleEvent(const SDL_Event &event) {
             optionRow.handleEvent(event);
         }
         for (auto &slider : sections[selected].sliders) {
-            slider.handleEvent(event);
+            if (slider.handleEvent(event)) {
+                slider.changed = true;
+            }
         }
         for (auto &button : sections[selected].buttons) {
             if (button.handleEvent(event)) {
@@ -1144,17 +1173,29 @@ void Dialog::draw(const UIContext &ui) const {
 
     if (selected >= 0 && selected < (int)sections.size()) {
         for (const auto &optionRow : sections[selected].optionRows) {
+            if (!optionRow.label.empty()) {
+                drawTextCenteredY(ui.surface, ui.font, optionRow.label, sectionColor, optionRow.rect.x - rect.x,
+                                  optionRow.rect.y - rect.y - labelHeight * 0.5f);
+            }
             OptionRow local = optionRow;
             local.rect.x -= rect.x;
             local.rect.y -= rect.y;
             local.draw(ui);
         }
         for (const auto &dropdown : sections[selected].dropdowns) {
+            if (!dropdown.label.empty()) {
+                drawTextCenteredY(ui.surface, ui.font, dropdown.label, sectionColor, dropdown.rect.x - rect.x,
+                                  dropdown.rect.y - rect.y - labelHeight * 0.5f);
+            }
             Dropdown local = dropdown;
             local.translate(-rect.x, -rect.y);
             local.draw(ui);
         }
         for (const auto &slider : sections[selected].sliders) {
+            if (!slider.label.empty()) {
+                drawTextCenteredY(ui.surface, ui.font, slider.label, sectionColor, slider.rect.x - rect.x,
+                                  slider.rect.y - rect.y - labelHeight * 0.5f);
+            }
             Slider local = slider;
             local.rect.x -= rect.x;
             local.rect.y -= rect.y;

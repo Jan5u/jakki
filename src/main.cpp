@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -15,7 +16,7 @@
 #define SDL_MAIN_USE_CALLBACKS
 #include <SDL3/SDL_main.h>
 
-#include "audio/audio.hpp"
+#include "audio.hpp"
 #include "auth.hpp"
 #include "config.hpp"
 #include "gui.hpp"
@@ -53,6 +54,8 @@ struct App {
     std::string username = "jansu";
     bool needsRedraw = false;
     bool uiDirty = true;
+    bool audioVolumeDirty = false;
+    bool voiceGateDirty = false;
     Uint32 redrawEventType = 0;
     int popupStackSize = 0;
     ThemeMode themeMode = ThemeMode::Auto;
@@ -129,13 +132,13 @@ static std::filesystem::path bundledNerdFontPath() {
     return assetRoot() / "ui" / "fonts" / "OpenMonoNerd-Regular.ttf";
 }
 
-static constexpr const char *kFullscreenGlyph = "\xEF\x81\xA5"; // nf-fa-expand
-static constexpr const char *kRestoreGlyph = "\xEF\x81\xA6";    // nf-fa-compress
-static constexpr const char *kSettingsGlyph = "\xEF\x80\x93";   // nf-fa-gear
+static constexpr const char *kFullscreenGlyph = "\xEF\x81\xA5";    // nf-fa-expand
+static constexpr const char *kRestoreGlyph = "\xEF\x81\xA6";       // nf-fa-compress
+static constexpr const char *kSettingsGlyph = "\xEF\x80\x93";      // nf-fa-gear
 static constexpr const char *kMonitorGlyph = "\xF3\xB0\x8D\xB9";   // nf-md-monitor (U+F0379)
-static constexpr const char *kAppearanceGlyph = "\xEF\x80\xBE"; // nf-fa-picture-o
-static constexpr const char *kAudioGlyph = "\xEF\x80\xA5";      // nf-fa-headphones
-static constexpr const char *kCaretDownGlyph = "\xEF\x83\x97";  // nf-fa-caret-down
+static constexpr const char *kAppearanceGlyph = "\xEF\x80\xBE";    // nf-fa-picture-o
+static constexpr const char *kAudioGlyph = "\xEF\x80\xA5";         // nf-fa-headphones
+static constexpr const char *kCaretDownGlyph = "\xEF\x83\x97";     // nf-fa-caret-down
 
 static constexpr Uint64 kControlsIdleMs = 1800;
 static constexpr float kControlsFadeSeconds = 0.18f;
@@ -475,6 +478,161 @@ static void applySelectedFont(App *app, Dropdown &dropdown) {
     app->uiDirty = true;
 }
 
+static DialogSection *audioSection(App *app) {
+    for (auto &section : app->settingsDialog.sections) {
+        if (section.title == "Audio" && section.dropdowns.size() >= 2) {
+            return &section;
+        }
+    }
+    return nullptr;
+}
+
+static constexpr int kPlaybackDropdown = 0;
+static constexpr int kCaptureDropdown = 1;
+
+static void fillAudioDeviceDropdown(Dropdown &dropdown, const std::vector<AudioDevice> &devices, const std::string &current) {
+    const std::vector<std::string> previousItems = dropdown.items;
+    dropdown.items = {"System default"};
+    dropdown.values = {""};
+    for (const auto &device : devices) {
+        dropdown.items.push_back(device.name);
+        dropdown.values.push_back(device.id);
+    }
+    dropdown.selected = 0;
+    for (int i = 1; i < (int)dropdown.values.size(); ++i) {
+        if (dropdown.values[i] == current) {
+            dropdown.selected = i;
+            break;
+        }
+    }
+    if (dropdown.selected == 0 && !current.empty()) {
+        dropdown.items.push_back(current + " (unavailable)");
+        dropdown.values.push_back(current);
+        dropdown.selected = (int)dropdown.values.size() - 1;
+    }
+    if (dropdown.items != previousItems) {
+        dropdown.open = false;
+        dropdown.draggingScrollbar = false;
+        dropdown.hovered = -1;
+        dropdown.scrollIndex = 0;
+    }
+}
+
+static void refreshAudioDevices(App *app) {
+    DialogSection *section = audioSection(app);
+    if (!section) {
+        return;
+    }
+    fillAudioDeviceDropdown(section->dropdowns[kPlaybackDropdown], app->audio.getOutputDevices(), app->config.getOutputDevice());
+    fillAudioDeviceDropdown(section->dropdowns[kCaptureDropdown], app->audio.getInputDevices(), app->config.getInputDevice());
+    app->settingsDialog.layout();
+}
+
+static constexpr int kOutputVolumeSlider = 0;
+static constexpr int kInputVolumeSlider = 1;
+static constexpr int kVoiceGateSlider = 2;
+static constexpr int kVoiceGateToggle = 0;
+static constexpr float kVoiceGateMinDb = -60.0f;
+static constexpr float kVoiceGateMaxDb = 0.0f;
+static float voiceGateDbToSlider(float db) { return std::clamp((db - kVoiceGateMinDb) / (kVoiceGateMaxDb - kVoiceGateMinDb), 0.0f, 1.0f); }
+static float voiceGateSliderToDb(float value) { return kVoiceGateMinDb + value * (kVoiceGateMaxDb - kVoiceGateMinDb); }
+static std::string voiceGateLabel(float db) { return std::format("Voice gate threshold  {} dB", (int)std::lround(db)); }
+
+static std::string volumeLabel(const char *name, float value) { return std::format("{}  {}%", name, (int)std::lround(value * 100.0f)); }
+
+static void syncAudioVolumeSliders(App *app) {
+    DialogSection *section = audioSection(app);
+    if (!section || section->sliders.size() < 2) {
+        return;
+    }
+    Slider &output = section->sliders[kOutputVolumeSlider];
+    Slider &input = section->sliders[kInputVolumeSlider];
+    output.value = app->audio.getVolume(false);
+    input.value = app->audio.getVolume(true);
+    output.label = volumeLabel("Output volume", output.value);
+    input.label = volumeLabel("Input volume", input.value);
+
+    if (section->sliders.size() > kVoiceGateSlider) {
+        Slider &gate = section->sliders[kVoiceGateSlider];
+        gate.value = voiceGateDbToSlider(app->audio.getVoiceGateThreshold());
+        gate.label = voiceGateLabel(app->audio.getVoiceGateThreshold());
+    }
+    if (section->optionRows.size() > kVoiceGateToggle) {
+        section->optionRows[kVoiceGateToggle].selected = app->audio.isVoiceGateEnabled() ? 1 : 0;
+    }
+}
+
+static void applyVoiceGateControls(App *app) {
+    DialogSection *section = audioSection(app);
+    if (!section || section->sliders.size() <= kVoiceGateSlider || section->optionRows.size() <= kVoiceGateToggle) {
+        return;
+    }
+
+    const bool enabled = section->optionRows[kVoiceGateToggle].selected == 1;
+    if (enabled != app->audio.isVoiceGateEnabled()) {
+        app->audio.setVoiceGateEnabled(enabled);
+        app->config.setVoiceGateEnabled(enabled);
+    }
+
+    Slider &gate = section->sliders[kVoiceGateSlider];
+    if (gate.changed) {
+        gate.changed = false;
+        const float db = voiceGateSliderToDb(gate.value);
+        app->audio.setVoiceGateThreshold(db);
+        gate.label = voiceGateLabel(db);
+        app->voiceGateDirty = true;
+    }
+    if (app->voiceGateDirty && !gate.dragging) {
+        app->voiceGateDirty = false;
+        app->config.setVoiceGateThreshold(app->audio.getVoiceGateThreshold());
+    }
+}
+
+static void applyAudioVolumeSliders(App *app) {
+    DialogSection *section = audioSection(app);
+    if (!section || section->sliders.size() < 2) {
+        return;
+    }
+    for (int index : {kOutputVolumeSlider, kInputVolumeSlider}) {
+        Slider &slider = section->sliders[index];
+        const bool isInput = index == kInputVolumeSlider;
+        if (slider.changed) {
+            slider.changed = false;
+            app->audio.setVolume(isInput, slider.value);
+            slider.label = volumeLabel(isInput ? "Input volume" : "Output volume", slider.value);
+            app->audioVolumeDirty = true;
+        }
+    }
+    if (app->audioVolumeDirty && !section->sliders[kOutputVolumeSlider].dragging && !section->sliders[kInputVolumeSlider].dragging) {
+        app->audioVolumeDirty = false;
+        app->config.setOutputVolume(app->audio.getVolume(false));
+        app->config.setInputVolume(app->audio.getVolume(true));
+    }
+}
+
+static void applyAudioDeviceSelection(App *app) {
+    DialogSection *section = audioSection(app);
+    if (!section) {
+        return;
+    }
+    for (int index : {kPlaybackDropdown, kCaptureDropdown}) {
+        Dropdown &dropdown = section->dropdowns[index];
+        if (!dropdown.changed) {
+            continue;
+        }
+        dropdown.changed = false;
+        if (dropdown.selected < 0 || dropdown.selected >= (int)dropdown.values.size()) {
+            continue;
+        }
+        const std::string &id = dropdown.values[dropdown.selected];
+        if (index == kPlaybackDropdown) {
+            app->audio.setOutputDevice(id);
+        } else {
+            app->audio.setInputDevice(id);
+        }
+    }
+}
+
 static ThemeMode themeModeFromString(const std::string &value) {
     std::string lower;
     lower.reserve(value.size());
@@ -611,6 +769,11 @@ static void applyTheme(App *app, bool dark) {
             button.background = buttonBackground;
             button.hoverBackground = buttonHoverBackground;
             button.textColor = buttonText;
+        }
+        for (auto &slider : section.sliders) {
+            slider.trackColor = themeColor(dark, {50, 50, 57, 255}, {214, 216, 222, 255});
+            slider.fillColor = optionSelected;
+            slider.knobColor = themeColor(dark, {230, 230, 230, 255}, {255, 255, 255, 255});
         }
         for (auto &dropdown : section.dropdowns) {
             dropdown.background = optionBackground;
@@ -870,6 +1033,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->settingsDialog.sliderWidth = 340.0f * main_scale;
     app->settingsDialog.optionRowHeight = 36.0f * main_scale;
     app->settingsDialog.contentGap = 16.0f * main_scale;
+    app->settingsDialog.labelHeight = 24.0f * main_scale;
     app->settingsDialog.navWidth = 180.0f * main_scale;
     app->settingsDialog.navItemHeight = 40.0f * main_scale;
     app->settingsDialog.navPadding = 12.0f * main_scale;
@@ -919,6 +1083,33 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     audio.title = "Audio";
     audio.iconFont = app->nerdFont;
     audio.iconGlyph = kAudioGlyph;
+    for (const char *label : {"Playback device", "Capture device"}) {
+        Dropdown devicePicker;
+        devicePicker.label = label;
+        devicePicker.arrowFont = app->nerdFont;
+        devicePicker.arrowGlyph = kCaretDownGlyph;
+        devicePicker.cornerRadius = 6.0f * main_scale;
+        devicePicker.itemHeight = 30.0f * main_scale;
+        devicePicker.padding = 10.0f * main_scale;
+        devicePicker.scrollbarWidth = 8.0f * main_scale;
+        devicePicker.maxVisibleItems = 6;
+        audio.dropdowns.push_back(std::move(devicePicker));
+    }
+    audio.sliders.resize(3);
+    OptionRow voiceGateRow;
+    voiceGateRow.label = "Voice gate";
+    voiceGateRow.items = {"Off", "On"};
+    voiceGateRow.gap = 8.0f * main_scale;
+    voiceGateRow.cornerRadius = 6.0f * main_scale;
+    audio.optionRows.push_back(std::move(voiceGateRow));
+    {
+        using Kind = DialogItem::Kind;
+        audio.order = {
+            {Kind::Dropdown, kPlaybackDropdown},  {Kind::Dropdown, kCaptureDropdown},
+            {Kind::Slider, kOutputVolumeSlider},  {Kind::Slider, kInputVolumeSlider},
+            {Kind::OptionRow, kVoiceGateToggle},  {Kind::Slider, kVoiceGateSlider},
+        };
+    }
 
     DialogSection screenshare;
     screenshare.title = "Screenshare";
@@ -929,6 +1120,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     app->settingsDialog.sections.push_back(std::move(audio));
     app->settingsDialog.sections.push_back(std::move(screenshare));
     syncFontDropdown(app.get());
+    refreshAudioDevices(app.get());
+    syncAudioVolumeSliders(app.get());
 
     app->connectButton = {{}, "Connect"};
 
@@ -1184,6 +1377,9 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
             dropdown->changed = false;
             applySelectedFont(app, *dropdown);
         }
+        applyAudioDeviceSelection(app);
+        applyAudioVolumeSliders(app);
+        applyVoiceGateControls(app);
         app->settingsDialog.activatedAction.clear();
         for (auto &section : app->settingsDialog.sections) {
             if (section.title != "Appearance" || section.optionRows.empty()) {
@@ -1200,7 +1396,6 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
             }
         }
     } else {
-        // Non-modal chat panel
         if (app->chat.open) {
             app->chat.handleEvent(*event);
             if (app->chat.sendRequested) {
@@ -1241,6 +1436,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
                 SDL_StartTextInput(app->window);
             } else if (app->settingsButton.handleEvent(*event)) {
                 app->settingsDialog.open = true;
+                refreshAudioDevices(app);
             } else if (app->screenshareButton.handleEvent(*event)) {
                 app->screenshareDialog.open = true;
             }
@@ -1346,6 +1542,18 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
             app->uiDirty = true;
         }
         break;
+    case SDL_EVENT_AUDIO_DEVICE_ADDED:
+    case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+        if (event->type == SDL_EVENT_AUDIO_DEVICE_ADDED) {
+            app->audio.handleDeviceAdded(event->adevice.which, event->adevice.recording);
+        } else {
+            app->audio.handleDeviceRemoved(event->adevice.which, event->adevice.recording);
+        }
+        refreshAudioDevices(app);
+        if (app->settingsDialog.open) {
+            app->needsRedraw = true;
+        }
+        break;
     case SDL_EVENT_DROP_BEGIN:
     case SDL_EVENT_DROP_POSITION:
     case SDL_EVENT_DROP_COMPLETE:
@@ -1387,6 +1595,7 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
 
 void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     auto app = static_cast<App *>(appstate);
+    app->audio.stopAudio();
     if (app->tray) {
         SDL_DestroyTray(app->tray);
         app->tray = nullptr;

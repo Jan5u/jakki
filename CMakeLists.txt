@@ -55,10 +55,9 @@ set(COMMON_SOURCES
     src/auth.cpp
     src/gui.hpp
     src/gui.cpp
-    src/audio/audio.hpp
-    src/audio/audio.cpp
-    src/audio/audio_impl.hpp
-    src/audio/audio_impl.cpp
+    src/audio.hpp
+    src/audio.cpp
+    src/log.hpp
     src/config.hpp
     src/config.cpp
     src/video/video.hpp
@@ -71,8 +70,6 @@ set(COMMON_SOURCES
 
 if(WIN32)
     list(APPEND COMMON_SOURCES
-        src/audio/wasapi_impl.hpp
-        src/audio/wasapi_impl.cpp
         src/video/capture/capture_windows.hpp
         src/video/capture/capture_windows.cpp
         src/video/encode/encoder_vulkan.hpp
@@ -85,8 +82,6 @@ else()
     list(APPEND COMMON_SOURCES
         src/portal.hpp
         src/portal.cpp
-        src/audio/pipewire_impl.hpp
-        src/audio/pipewire_impl.cpp
         src/video/capture/capture_linux.hpp
         src/video/capture/capture_linux.cpp
         src/video/encode/encoder_vulkan.hpp

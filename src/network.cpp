@@ -1,4 +1,5 @@
 #include "network.hpp"
+#include "log.hpp"
 #include "auth.hpp"
 #include "gui.hpp"
 #include "video/video.hpp"
@@ -100,7 +101,7 @@ Network::Network() {}
 
 void Network::connectToServer(std::string &address, std::string &port) {
     if (connected) {
-        std::println("Network::connectToServer: Already connected");
+        logInfo("Network::connectToServer: Already connected");
         return;
     }
 
@@ -112,7 +113,7 @@ void Network::connectToServer(std::string &address, std::string &port) {
     // connect QUIC
     auto QUIC_CONNECTION = connectQUIC(address, port);
     if (!QUIC_CONNECTION) {
-        std::println("\033[31m[QUIC_CONNECTION] {}\033[0m", QUIC_CONNECTION.error());
+        logError("[QUIC_CONNECTION] {}", QUIC_CONNECTION.error());
     }
 }
 
@@ -188,7 +189,7 @@ auto Network::connectQUIC(std::string &address, std::string &port) -> std::expec
         return std::unexpected("Failed to connect to the server");
     }
     connected = true;
-    std::println("Waiting for auth stream from server...");
+    logInfo("Waiting for auth stream from server...");
     authStream = SSL_accept_stream(ssl, 0);
     if (!authStream) {
         SSL_shutdown(ssl);
@@ -197,7 +198,7 @@ auto Network::connectQUIC(std::string &address, std::string &port) -> std::expec
         connected = false;
         return std::unexpected("Failed to accept auth stream from server");
     }
-    std::println("Auth stream accepted from server");
+    logInfo("Auth stream accepted from server");
 
     eventStream = SSL_new_stream(ssl, 0);
     voiceStream = SSL_new_stream(ssl, 0);
@@ -205,9 +206,9 @@ auto Network::connectQUIC(std::string &address, std::string &port) -> std::expec
     streamScreenshareSend = SSL_new_stream(ssl, SSL_STREAM_FLAG_UNI);
     streamScreenshareRecv = SSL_accept_stream(ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
 
-    std::println("Starting authentication...");
+    logInfo("Starting authentication...");
     if (!performAuthentication()) {
-        std::println("Authentication failed");
+        logError("Authentication failed");
         SSL_stream_conclude(authStream, 0);
         SSL_stream_conclude(voiceStream, 0);
         SSL_stream_conclude(eventStream, 0);
@@ -220,7 +221,7 @@ auto Network::connectQUIC(std::string &address, std::string &port) -> std::expec
         connected = false;
         return std::unexpected("Server rejected authentication");
     }
-    std::println("Authentication successful");
+    logInfo("Authentication successful");
 
     sendMessage(eventStream);
 
@@ -234,7 +235,7 @@ void Network::sendMessage(SSL *stream) {
     const char *message = "hello\n";
     int ret = SSL_write(stream, message, strlen(message));
     if (ret <= 0) {
-        std::cerr << "SSL_write failed\n";
+        logError("SSL_write failed");
     }
 }
 
@@ -295,12 +296,12 @@ void Network::handleEventMessage(std::string msg) {
     try {
         j = json::parse(msg);
     } catch (const json::parse_error &e) {
-        std::cerr << "JSON parse error: " << e.what() << std::endl;
+        logError("JSON parse error: {}", e.what());
         return;
     }
 
     if (!j.contains("type") || !j["type"].is_string()) {
-        std::cerr << "Invalid event (missing or non-string type)\n";
+        logError("Invalid event (missing or non-string type)");
         return;
     }
 
@@ -317,14 +318,14 @@ void Network::handleEventMessage(std::string msg) {
             c.name = ch.get<std::string>();
             chs.push_back(std::move(c));
         }
-        std::println("Channels: {}", chs.size());
+        logInfo("Channels: {}", chs.size());
         if (gui) gui->onChannelsReceived(chs);
     } break;
     case EventType::UserJoin:
         if (j.contains("user") && j.contains("channel") && j["user"].is_string() && j["channel"].is_string()) {
             std::string user = j["user"].get<std::string>();
             std::string channel = j["channel"].get<std::string>();
-            std::println("User {} joined channel {}", user, channel);
+            logInfo("User {} joined channel {}", user, channel);
             if (gui) gui->onUserJoinVoiceChannel(user, channel);
         }
         break;
@@ -332,7 +333,7 @@ void Network::handleEventMessage(std::string msg) {
         if (j.contains("user") && j.contains("channel") && j["user"].is_string() && j["channel"].is_string()) {
             std::string user = j["user"].get<std::string>();
             std::string channel = j["channel"].get<std::string>();
-            std::println("User {} left channel {}", user, channel);
+            logInfo("User {} left channel {}", user, channel);
             if (gui) gui->onUserLeaveVoiceChannel(user, channel);
         }
         break;
@@ -340,7 +341,7 @@ void Network::handleEventMessage(std::string msg) {
         if (j.contains("request") && j.contains("data") && j["request"].is_string()) {
             std::string request = j["request"].get<std::string>();
             std::string jsonData = j["data"].dump();
-            std::println("Admin response for: {} - data length {}", request, jsonData.size());
+            logInfo("Admin response for: {} - data length {}", request, jsonData.size());
         }
         break;
     case EventType::Message:
@@ -356,7 +357,7 @@ void Network::handleEventMessage(std::string msg) {
                     content = decompressed;
                 }
             }
-            std::println("Text message from {} in {} ({} bytes)", sender, channel, content.size());
+            logInfo("Text message from {} in {} ({} bytes)", sender, channel, content.size());
             if (gui) gui->onTextMessage(channel, sender, content);
         }
         break;
@@ -378,7 +379,7 @@ void Network::handleEventMessage(std::string msg) {
                 }
                 messages.push_back(ChatMessage{sender, content});
             }
-            std::println("History response for {}: {} messages", channel, messages.size());
+            logInfo("History response for {}: {} messages", channel, messages.size());
             if (gui) gui->onHistoryReceived(channel, messages);
         }
         break;
@@ -390,14 +391,14 @@ void Network::handleEventMessage(std::string msg) {
                 std::string data = emote.value("data", std::string());
                 emotes.emplace_back(std::move(name), std::move(data));
             }
-            std::println("Emote list received: {} emotes", emotes.size());
+            logInfo("Emote list received: {} emotes", emotes.size());
         }
         break;
     case EventType::TypingIndicator:
         if (j.contains("channel") && j.contains("user") && j["channel"].is_string() && j["user"].is_string()) {
             std::string channel = j["channel"].get<std::string>();
             std::string user = j["user"].get<std::string>();
-            std::println("Typing indicator: {} by {}", channel, user);
+            logInfo("Typing indicator: {} by {}", channel, user);
         }
         break;
     case EventType::UserList: {
@@ -409,18 +410,18 @@ void Network::handleEventMessage(std::string msg) {
         if (j.contains("offline") && j["offline"].is_array()) {
             for (const auto &u : j["offline"]) if (u.is_string()) offlineUsers.push_back(u.get<std::string>());
         }
-        std::println("User list received: {} online, {} offline", onlineUsers.size(), offlineUsers.size());
+        logInfo("User list received: {} online, {} offline", onlineUsers.size(), offlineUsers.size());
     } break;
     case EventType::UserStatusChange:
         if (j.contains("user") && j.contains("status") && j["user"].is_string() && j["status"].is_string()) {
             std::string user = j["user"].get<std::string>();
             std::string status = j["status"].get<std::string>();
             bool online = (status == "online");
-            std::println("User status change: {} -> {}", user, status);
+            logInfo("User status change: {} -> {}", user, status);
         }
         break;
     default:
-        std::cout << "Unknown event type.\n";
+        logWarn("Unknown event type.");
         break;
     }
 }
@@ -436,13 +437,13 @@ void Network::receiveEventPackets() {
             std::string msg = accumBuffer.substr(0, pos);
             accumBuffer.erase(0, pos + 1);
             if (!msg.empty()) {
-                std::println("Received message: {}", msg);
+                logInfo("Received message: {}", msg);
                 handleEventMessage(msg);
             }
         }
         std::memset(buf, 0, readbytes);
     }
-    std::println("Stopping receiveEventPackets thread");
+    logInfo("Stopping receiveEventPackets thread");
 }
 
 void Network::receiveVoicePackets() {
@@ -451,7 +452,7 @@ void Network::receiveVoicePackets() {
     std::vector<uint8_t> buffer; // Use vector for binary data
 
     while (SSL_read_ex(voiceStream, buf, sizeof(buf), &readbytes)) {
-        std::cout << "receiveVoicePackets rb: " << readbytes << "\n";
+        logDebug("receiveVoicePackets rb: {}", readbytes);
 
         // Append new data to buffer
         buffer.insert(buffer.end(), buf, buf + readbytes);
@@ -463,11 +464,11 @@ void Network::receiveVoicePackets() {
             uint32_t packetSize = static_cast<uint32_t>(buffer[offset]) | (static_cast<uint32_t>(buffer[offset + 1]) << 8) |
                                   (static_cast<uint32_t>(buffer[offset + 2]) << 16) | (static_cast<uint32_t>(buffer[offset + 3]) << 24);
 
-            std::cout << "Read packet size: " << packetSize << " bytes\n";
+            logDebug("Read packet size: {} bytes", packetSize);
 
             // Check if we have the complete packet
             if (offset + 4 + packetSize > buffer.size()) {
-                std::cout << "Incomplete packet, waiting for more data\n";
+                logDebug("Incomplete packet, waiting for more data");
                 break; // Wait for more data
             }
 
@@ -485,13 +486,13 @@ void Network::receiveVoicePackets() {
                 // Extract binary payload (everything after colon)
                 std::vector<uint8_t> payload(packetData.begin() + colonPos + 1, packetData.end());
 
-                std::cout << "Parsed voice packet - User: " << userId << ", Payload size: " << payload.size() << " bytes\n";
+                logDebug("Parsed voice packet - User: {}, Payload size: {} bytes", userId, payload.size());
 
                 if (audio && !payload.empty()) {
                     audio->handleIncomingVoicePacket(userId, payload);
                 }
             } else {
-                std::cerr << "Invalid packet format - no colon delimiter found\n";
+                logError("Invalid packet format - no colon delimiter found");
             }
 
             // Move to next packet
@@ -501,13 +502,13 @@ void Network::receiveVoicePackets() {
         // Remove processed packets from buffer
         if (offset > 0) {
             buffer.erase(buffer.begin(), buffer.begin() + offset);
-            std::cout << "Removed " << offset << " bytes from buffer, " << buffer.size() << " bytes remaining\n";
+            logDebug("Removed {} bytes from buffer, {} bytes remaining", offset, buffer.size());
         }
 
         // Clear read buffer
         std::memset(buf, 0, sizeof(buf));
     }
-    std::cout << "Stopping receiveVoicePackets thread.\n";
+    logInfo("Stopping receiveVoicePackets thread.");
 }
 
 // void Network::shutdown_ssl(SSL *ssl) {
@@ -557,7 +558,7 @@ void Network::receiveVoicePackets() {
 void Network::sendVoicePackets(std::vector<uint8_t> encodedData) {
     int ret = SSL_write(voiceStream, encodedData.data(), encodedData.size());
     if (ret <= 0) {
-        std::cerr << "SSL_write failed" << std::endl;
+        logError("SSL_write failed");
     }
 }
 
@@ -590,20 +591,20 @@ void Network::joinVoiceChannel(const std::string& channelName) {
     size_t written = 0;
     int result = SSL_write_ex(voiceStream, message, strlen(message), &written);
     if (!result) {
-        std::println("Failed to send channel name to voice stream");
+        logError("Failed to send channel name to voice stream");
     } else {
-        std::println("Sent voice channel join request: {}", channelName);
+        logInfo("Sent voice channel join request: {}", channelName);
     }
 
     char confirmBuf[1024] = {};
     size_t confirmReadBytes = 0;
-    std::println("Waiting for voice channel join confirmation...");
+    logInfo("Waiting for voice channel join confirmation...");
 
     int confirmResult = SSL_read_ex(voiceStream, confirmBuf, sizeof(confirmBuf), &confirmReadBytes);
     if (confirmResult && confirmReadBytes >= 2) {
         bool isOk = (confirmBuf[0] == 'o' && confirmBuf[1] == 'k');
         if (isOk) {
-            std::println("Successfully joined voice channel: {}", channelName);
+            logInfo("Successfully joined voice channel: {}", channelName);
 
             inVoiceChannel = true;
 
@@ -613,16 +614,16 @@ void Network::joinVoiceChannel(const std::string& channelName) {
             // Start receiving voice packets
             recvVoiceThread = std::jthread(&Network::receiveVoicePackets, this);
         } else {
-            std::println("Voice channel join rejected (did not receive leading 'ok')");
+            logWarn("Voice channel join rejected (did not receive leading 'ok')");
         }
     } else {
-        std::println("Failed to read confirmation from voice stream");
+        logError("Failed to read confirmation from voice stream");
     }
 }
 
 void Network::leaveVoiceChannel() {
     if (!connected || !inVoiceChannel) {
-        std::println("Not in a voice channel, nothing to leave");
+        logInfo("Not in a voice channel, nothing to leave");
         return;
     }
 
@@ -633,20 +634,20 @@ void Network::leaveVoiceChannel() {
     size_t written = 0;
     int result = SSL_write_ex(eventStream, eventStr.c_str(), eventStr.length(), &written);
     if (!result) {
-        std::println("Failed to send leaveVoice event");
+        logError("Failed to send leaveVoice event");
     } else {
-        std::println("Sent leaveVoice event");
+        logInfo("Sent leaveVoice event");
     }
 
-    // if (audioManager) {
-    //     audioManager->stopAudio();
-    // }
+    if (audio) {
+        audio->stopAudio();
+    }
 
     inVoiceChannel = false;
 }
 
 void Network::joinScreenShare(std::string userName) {
-    std::cout << "Joining screenshare from user: " << userName.data() << std::endl;
+    logInfo("Joining screenshare from user: {}", userName);
     
     json event;
     event["type"] = "joinScreenshare";
@@ -656,11 +657,11 @@ void Network::joinScreenShare(std::string userName) {
     size_t written = 0;
     int result = SSL_write_ex(eventStream, eventStr.c_str(), eventStr.length(), &written);
     if (!result) {
-        std::cerr << "Failed to send joinScreenshare event\n";
+        logError("Failed to send joinScreenshare event");
         return;
     }
     
-    std::cout << "Sent joinScreenshare event for user: " << userName.data() << std::endl;
+    logInfo("Sent joinScreenshare event for user: {}", userName);
     
     recvScreenshareThread = std::jthread(&Network::receiveScreensharePackets, this);
 }
@@ -670,7 +671,7 @@ void Network::sendTextMessage(const std::string& channel, const std::string& con
         return;
     }
     if (!connected || !eventStream) {
-        std::println("Not connected, cannot send text message");
+        logInfo("Not connected, cannot send text message");
         return;
     }
 
@@ -690,13 +691,13 @@ void Network::sendTextMessage(const std::string& channel, const std::string& con
     const std::string message = j.dump() + "\n";
     size_t written = 0;
     if (!SSL_write_ex(eventStream, message.data(), message.size(), &written)) {
-        std::println("Failed to send text message");
+        logError("Failed to send text message");
     }
 }
 
 void Network::requestChannelHistory(const std::string& channel, int limit) {
     if (!connected || !eventStream) {
-        std::println("Not connected, cannot request channel history");
+        logInfo("Not connected, cannot request channel history");
         return;
     }
 
@@ -709,21 +710,21 @@ void Network::requestChannelHistory(const std::string& channel, int limit) {
     const std::string message = j.dump() + "\n";
     size_t written = 0;
     if (!SSL_write_ex(eventStream, message.data(), message.size(), &written)) {
-        std::println("Failed to request channel history");
+        logError("Failed to request channel history");
     }
 }
 
 void Network::receiveScreensharePackets() {
-    std::cout << "Starting screenshare receive thread\n";
+    logInfo("Starting screenshare receive thread");
     
     if (!streamScreenshareRecv) {
-        std::cout << "Waiting for incoming screenshare stream...\n";
+        logInfo("Waiting for incoming screenshare stream...");
         streamScreenshareRecv = SSL_accept_stream(ssl, 0);
         if (!streamScreenshareRecv) {
-            std::cerr << "Failed to accept screenshare stream\n";
+            logError("Failed to accept screenshare stream");
             return;
         }
-        std::cout << "Accepted screenshare stream\n";
+        logInfo("Accepted screenshare stream");
     }
     
     char buf[102400] = {};
@@ -731,7 +732,7 @@ void Network::receiveScreensharePackets() {
     std::vector<uint8_t> buffer;
     
     while (SSL_read_ex(streamScreenshareRecv, buf, sizeof(buf), &readbytes)) {
-        std::cout << "Received screenshare packet: " << readbytes << " bytes\n";
+        logDebug("Received screenshare packet: {} bytes", readbytes);
         
         buffer.insert(buffer.end(), buf, buf + readbytes);
         
@@ -743,10 +744,10 @@ void Network::receiveScreensharePackets() {
                 (static_cast<uint32_t>(buffer[offset + 2]) << 16) |
                 (static_cast<uint32_t>(buffer[offset + 3]) << 24);
             
-            std::cout << "Screenshare packet size: " << packetSize << " bytes\n";
+            logDebug("Screenshare packet size: {} bytes", packetSize);
             
             if (offset + 4 + packetSize > buffer.size()) {
-                std::cout << "Incomplete screenshare packet, waiting for more data\n";
+                logDebug("Incomplete screenshare packet, waiting for more data");
                 break;
             }
             
@@ -759,7 +760,7 @@ void Network::receiveScreensharePackets() {
                 video->receiveEncodedPacket(std::move(packetData));
             }
             
-            std::cout << "Received complete screenshare frame: " << packetData.size() << " bytes\n";
+            logDebug("Received complete screenshare frame: {} bytes", packetData.size());
             
             offset += 4 + packetSize;
         }
@@ -771,12 +772,12 @@ void Network::receiveScreensharePackets() {
         std::memset(buf, 0, sizeof(buf));
     }
     
-    std::cout << "Stopping receiveScreensharePackets thread\n";
+    logInfo("Stopping receiveScreensharePackets thread");
 }
 
 bool Network::performAuthentication() {
     if (!authStream) {
-        std::cerr << "performAuthentication: no auth stream" << std::endl;
+        logError("performAuthentication: no auth stream");
         return false;
     }
 
@@ -784,12 +785,12 @@ bool Network::performAuthentication() {
     size_t readbytes = 0;
     int r = SSL_read_ex(authStream, buf, sizeof(buf), &readbytes);
     if (r <= 0 || readbytes == 0) {
-        std::cerr << "performAuthentication: failed to read challenge" << std::endl;
+        logError("performAuthentication: failed to read challenge");
         return false;
     }
 
     std::string challengeStr(buf, readbytes);
-    std::cout << "Received auth challenge (" << readbytes << " bytes)" << std::endl;
+    logInfo("Received auth challenge ({} bytes)", readbytes);
 
     auto bytesToHex = [](const std::vector<uint8_t> &bytes) {
         static const char hex[] = "0123456789abcdef";
@@ -818,13 +819,13 @@ bool Network::performAuthentication() {
 
     if (authManager) {
         if (!authManager->loadOrGenerateKeys()) {
-            std::cerr << "Auth manager failed to load/generate keys" << std::endl;
+            logError("Auth manager failed to load/generate keys");
             return false;
         }
 
         std::vector<uint8_t> signature = authManager->signChallenge(challengeBytes);
         if (signature.empty()) {
-            std::cerr << "Failed to sign challenge" << std::endl;
+            logError("Failed to sign challenge");
             return false;
         }
 
@@ -834,24 +835,24 @@ bool Network::performAuthentication() {
         std::string response = username + ":" + pubkeyHex + ":" + sigHex;
         size_t written = 0;
         if (SSL_write_ex(authStream, response.c_str(), response.size(), &written) == 0) {
-            std::cerr << "performAuthentication: failed to write signed response" << std::endl;
+            logError("performAuthentication: failed to write signed response");
             return false;
         }
-        std::cout << "Sent signed auth response (" << written << " bytes)" << std::endl;
+        logInfo("Sent signed auth response ({} bytes)", written);
 
         // read confirmation
         char confirmBuf[16] = {};
         size_t confirmRead = 0;
         if (SSL_read_ex(authStream, confirmBuf, sizeof(confirmBuf), &confirmRead) > 0 && confirmRead >= 2) {
             if (confirmRead >= 2 && confirmBuf[0] == 'o' && confirmBuf[1] == 'k') {
-                std::cout << "Authentication confirmed by server" << std::endl;
+                logInfo("Authentication confirmed by server");
                 return true;
             }
-            std::cerr << "Authentication rejected by server" << std::endl;
+            logWarn("Authentication rejected by server");
             return false;
         }
 
-        std::cerr << "No confirmation from server after auth" << std::endl;
+        logError("No confirmation from server after auth");
         return false;
     }
     return true;

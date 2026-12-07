@@ -3,7 +3,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <map>
 #include <sstream>
 #include <string>
@@ -26,6 +25,10 @@ class Config {
     float getVoiceGateThreshold() const;
     void setVoiceGateThreshold(float thresholdDb);
     bool getVoiceGateEnabled() const;
+    float getInputVolume() const;
+    void setInputVolume(float volume);
+    float getOutputVolume() const;
+    void setOutputVolume(float volume);
     void setVoiceGateEnabled(bool enabled);
     void setSupportedNVIDIAEncoders(const std::vector<std::string>& encoders);
     void setSupportedAMDEncoders(const std::vector<std::string>& encoders);

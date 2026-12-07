@@ -1,8 +1,8 @@
 #include "portal.hpp"
+#include "log.hpp"
 
 #include <gio/gio.h>
 
-#include <print>
 
 namespace {
 
@@ -46,7 +46,7 @@ Portal::Portal() {
     m_portal = xdp_portal_initable_new(&error);
     if (!m_portal) {
         if (error) {
-            std::println(stderr, "Failed to initialize XDG desktop portal: {}", error->message);
+            logError("Failed to initialize XDG desktop portal: {}", error->message);
             g_error_free(error);
         }
     }
@@ -90,7 +90,7 @@ bool Portal::openScreenCastPortal(uint32_t &nodeId, int &pipewireFd) {
     g_main_loop_unref(loop);
 
     if (state.error) {
-        std::println(stderr, "Failed to start screencast session: {}", state.error->message);
+        logError("Failed to start screencast session: {}", state.error->message);
         g_error_free(state.error);
         return false;
     }
@@ -104,7 +104,7 @@ bool Portal::openScreenCastPortal(uint32_t &nodeId, int &pipewireFd) {
 
     GVariant *streams = xdp_session_get_streams(state.session);
     if (!streams) {
-        std::println(stderr, "Screencast session did not return any streams");
+        logError("Screencast session did not return any streams");
         g_object_unref(state.session);
         return false;
     }
@@ -114,7 +114,7 @@ bool Portal::openScreenCastPortal(uint32_t &nodeId, int &pipewireFd) {
 
     GVariant *streamProperties = nullptr;
     if (!g_variant_iter_next(&iter, "(u@a{sv})", &nodeId, &streamProperties)) {
-        std::println(stderr, "Screencast session returned an empty stream list");
+        logError("Screencast session returned an empty stream list");
         g_variant_unref(streams);
         g_object_unref(state.session);
         return false;
@@ -127,13 +127,13 @@ bool Portal::openScreenCastPortal(uint32_t &nodeId, int &pipewireFd) {
 
     pipewireFd = xdp_session_open_pipewire_remote(state.session);
     if (pipewireFd < 0) {
-        std::println(stderr, "Failed to open PipeWire remote from screencast session");
+        logError("Failed to open PipeWire remote from screencast session");
         g_object_unref(state.session);
         return false;
     }
 
     m_session = state.session;
-    std::println("Screencast portal opened successfully, node id: {}, fd: {}", nodeId, pipewireFd);
+    logInfo("Screencast portal opened successfully, node id: {}, fd: {}", nodeId, pipewireFd);
     return true;
 }
 

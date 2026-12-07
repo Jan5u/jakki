@@ -1,4 +1,5 @@
 #include "auth.hpp"
+#include "log.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -26,18 +27,18 @@ static const SecretSchema *jakki_get_schema() {
 
 bool Auth::savePrivateKey() {
     if (!keypair) {
-        std::cerr << "No keypair to save" << std::endl;
+        logError("No keypair to save");
         return false;
     }
 
     BIO *bio = BIO_new(BIO_s_mem());
     if (!bio) {
-        std::cerr << "Failed to create BIO" << std::endl;
+        logError("Failed to create BIO");
         return false;
     }
     if (PEM_write_bio_PrivateKey(bio, keypair, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
-        std::cerr << "Failed to write private key to BIO" << std::endl;
-        ERR_print_errors_fp(stderr);
+        logError("Failed to write private key to BIO");
+        ERR_print_errors_cb(logOpenSslError, nullptr);
         BIO_free(bio);
         return false;
     }
@@ -58,7 +59,7 @@ bool Auth::savePrivateKey() {
     cred.CredentialBlob = reinterpret_cast<LPBYTE>(const_cast<char *>(pemString.data()));
 
     if (!CredWriteW(&cred, 0)) {
-        std::cerr << "Credential Manager store error: " << GetLastError() << std::endl;
+        logError("Credential Manager store error: {}", GetLastError());
         return false;
     }
 #else
@@ -69,7 +70,7 @@ bool Auth::savePrivateKey() {
     /* store synchronously; no attributes */
     secret_password_store_sync(schema, SECRET_COLLECTION_DEFAULT, label, pemString.c_str(), NULL, &error, NULL);
     if (error) {
-        std::cerr << "libsecret store error: " << error->message << std::endl;
+        logError("libsecret store error: {}", error->message);
         g_error_free(error);
         return false;
     }
@@ -83,9 +84,9 @@ bool Auth::loadPrivateKey() {
     PCREDENTIALW cred = nullptr;
     if (!CredReadW(L"org.jakki.PrivateKey", CRED_TYPE_GENERIC, 0, &cred)) {
         if (GetLastError() == ERROR_NOT_FOUND) {
-            std::cout << "No existing key found in Credential Manager" << std::endl;
+            logInfo("No existing key found in Credential Manager");
         } else {
-            std::cerr << "Credential Manager lookup error: " << GetLastError() << std::endl;
+            logError("Credential Manager lookup error: {}", GetLastError());
         }
         return false;
     }
@@ -98,12 +99,12 @@ bool Auth::loadPrivateKey() {
 
     gchar *pem_c = secret_password_lookup_sync(schema, NULL, &error, NULL);
     if (error) {
-        std::cerr << "libsecret lookup error: " << error->message << std::endl;
+        logError("libsecret lookup error: {}", error->message);
         g_error_free(error);
         return false;
     }
     if (!pem_c) {
-        std::cout << "No existing key found in secret service" << std::endl;
+        logInfo("No existing key found in secret service");
         return false;
     }
 
@@ -113,7 +114,7 @@ bool Auth::loadPrivateKey() {
 
     BIO *bio = BIO_new_mem_buf(pemString.data(), static_cast<int>(pemString.size()));
     if (!bio) {
-        std::cerr << "Failed to create BIO from PEM data" << std::endl;
+        logError("Failed to create BIO from PEM data");
         return false;
     }
 
@@ -121,8 +122,8 @@ bool Auth::loadPrivateKey() {
     BIO_free(bio);
 
     if (!keypair) {
-        std::cerr << "Failed to parse private key from PEM" << std::endl;
-        ERR_print_errors_fp(stderr);
+        logError("Failed to parse private key from PEM");
+        ERR_print_errors_cb(logOpenSslError, nullptr);
         return false;
     }
 
@@ -133,16 +134,16 @@ bool Auth::generateKeys()
 {
     EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, NULL);
     if (!pctx) {
-        std::cerr << "Failed to create EVP_PKEY_CTX" << std::endl;
+        logError("Failed to create EVP_PKEY_CTX");
         return false;
     }
     if (EVP_PKEY_keygen_init(pctx) <= 0) {
-        std::cerr << "Failed to init keygen" << std::endl;
+        logError("Failed to init keygen");
         EVP_PKEY_CTX_free(pctx);
         return false;
     }
     if (EVP_PKEY_keygen(pctx, &keypair) <= 0) {
-        std::cerr << "Failed to generate keypair" << std::endl;
+        logError("Failed to generate keypair");
         EVP_PKEY_CTX_free(pctx);
         return false;
     }
@@ -156,12 +157,12 @@ bool Auth::derivePublicKey()
     publicKeyBytes.resize(32);
     size_t len = publicKeyBytes.size();
     if (EVP_PKEY_get_raw_public_key(keypair, publicKeyBytes.data(), &len) != 1) {
-        std::cerr << "Failed to extract public key" << std::endl;
-        ERR_print_errors_fp(stderr);
+        logError("Failed to extract public key");
+        ERR_print_errors_cb(logOpenSslError, nullptr);
         return false;
     }
     if (len != 32) {
-        std::cerr << "Invalid public key length: " << len << std::endl;
+        logError("Invalid public key length: {}", len);
         return false;
     }
     return true;
@@ -190,25 +191,25 @@ void Auth::setUsername(const std::string &u) { username = u; }
 std::vector<uint8_t> Auth::signChallenge(const std::vector<uint8_t> &challenge)
 {
     if (!keypair) {
-        std::cerr << "No keypair to sign with" << std::endl;
+        logError("No keypair to sign with");
         return {};
     }
     EVP_MD_CTX *mdctx = EVP_MD_CTX_new();
     if (!mdctx) return {};
     if (EVP_DigestSignInit(mdctx, NULL, NULL, NULL, keypair) != 1) {
-        ERR_print_errors_fp(stderr);
+        ERR_print_errors_cb(logOpenSslError, nullptr);
         EVP_MD_CTX_free(mdctx);
         return {};
     }
     size_t siglen = 0;
     if (EVP_DigestSign(mdctx, NULL, &siglen, challenge.data(), challenge.size()) != 1) {
-        ERR_print_errors_fp(stderr);
+        ERR_print_errors_cb(logOpenSslError, nullptr);
         EVP_MD_CTX_free(mdctx);
         return {};
     }
     std::vector<uint8_t> sig(siglen);
     if (EVP_DigestSign(mdctx, sig.data(), &siglen, challenge.data(), challenge.size()) != 1) {
-        ERR_print_errors_fp(stderr);
+        ERR_print_errors_cb(logOpenSslError, nullptr);
         EVP_MD_CTX_free(mdctx);
         return {};
     }

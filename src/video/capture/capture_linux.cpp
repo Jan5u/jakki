@@ -1,4 +1,5 @@
 #include "capture_linux.hpp"
+#include "../../log.hpp"
 
 namespace {
 
@@ -10,7 +11,7 @@ const char *vulkanEncoderName(EncoderType encoderType) {
 } // namespace
 
 PipewireCapture::PipewireCapture(Network* network) : m_network(network) {
-    std::println("PipewireCapture initialized");
+    logInfo("PipewireCapture initialized");
 }
 
 bool PipewireCapture::isEncoderReady() const {
@@ -45,7 +46,7 @@ void PipewireCapture::selectScreen() {
 
 void PipewireCapture::openPortalOnThread() {
     if (!m_portal.openScreenCastPortal(m_portal_node_id, m_pipewire_fd)) {
-        std::println(stderr, "Failed to open screencast portal");
+        logError("Failed to open screencast portal");
         return;
     }
 
@@ -80,9 +81,9 @@ void PipewireCapture::startEncoding(EncoderType encoderType) {
     }
     if (encoder && encoder->isReady()) {
         m_encoderReady.store(true, std::memory_order_release);
-        std::println("Encoder ready ({} {}x{})", encoder->getName(), pwdata.format.info.raw.size.width, pwdata.format.info.raw.size.height);
+        logInfo("Encoder ready ({} {}x{})", encoder->getName(), pwdata.format.info.raw.size.width, pwdata.format.info.raw.size.height);
     } else {
-        std::println(stderr, "Encoder failed to initialize - frames will be dropped");
+        logError("Encoder failed to initialize - frames will be dropped");
         delete encoder;
         encoder = nullptr;
     }
@@ -123,7 +124,7 @@ void PipewireCapture::startPortalStream() {
         return;
     }
     if (m_pipewire_fd < 0) {
-        std::println(stderr, "Cannot start capture: PipeWire remote is not open");
+        logError("Cannot start capture: PipeWire remote is not open");
         return;
     }
 
@@ -138,23 +139,23 @@ static void on_process(void *userdata) {
     struct pw_buffer *b;
     struct spa_buffer *buf;
     if ((b = pw_stream_dequeue_buffer(data->stream)) == NULL) {
-        std::println(stderr, "out of buffers");
+        logError("out of buffers");
         return;
     }
     buf = b->buffer;
     if (buf->n_datas == 0) {
-        std::println(stderr, "no data blocks in buffer");
+        logError("no data blocks in buffer");
         pw_stream_queue_buffer(data->stream, b);
         return;
     }
     struct spa_data *d = &buf->datas[0];
     if (d->chunk->size == 0) {
-        std::println(stderr, "chunk size is 0");
+        logError("chunk size is 0");
         pw_stream_queue_buffer(data->stream, b);
         return;
     }
     if (d->type == SPA_DATA_MemFd) {
-        std::println("  type: MemFd (fd={})", d->fd);
+        logInfo("  type: MemFd (fd={})", d->fd);
     } else if (d->type == SPA_DATA_DmaBuf) {
         int width = data->format.info.raw.size.width;
         int height = data->format.info.raw.size.height;
@@ -173,16 +174,16 @@ static void on_process(void *userdata) {
             const bool ok = self->encoder->encodeDmaBufFrame(d->fd, width, height, stride, modifier);
         }
     } else if (d->type == SPA_DATA_MemPtr) {
-        std::println("  type: MemPtr (data={})", (void *)d->data);
+        logInfo("  type: MemPtr (data={})", (void *)d->data);
     }
     pw_stream_queue_buffer(data->stream, b);
 }
 
 static void on_stream_state_changed(void *userdata, enum pw_stream_state old, enum pw_stream_state state, const char *error) {
     PipewireCapture *self = static_cast<PipewireCapture *>(userdata);
-    std::println("Stream state changed: {} -> {}", pw_stream_state_as_string(old), pw_stream_state_as_string(state));
+    logInfo("Stream state changed: {} -> {}", pw_stream_state_as_string(old), pw_stream_state_as_string(state));
     if (error) {
-        std::println(stderr, "Stream error: {}", error);
+        logError("Stream error: {}", error);
     }
 }
 
@@ -202,7 +203,7 @@ static void on_param_changed(void *userdata, uint32_t id, const struct spa_pod *
     if (spa_format_video_raw_parse(param, &data->format.info.raw) < 0)
         return;
 
-    std::println("res: {}x{} format: {} mod: {}", data->format.info.raw.size.width, data->format.info.raw.size.height, uint8_t(data->format.info.raw.format), data->format.info.raw.modifier);
+    logInfo("res: {}x{} format: {} mod: {}", data->format.info.raw.size.width, data->format.info.raw.size.height, uint8_t(data->format.info.raw.format), data->format.info.raw.modifier);
 
     if (!self->isEncoderReady()) {
         self->startEncoding(static_cast<EncoderType>(0));
@@ -219,26 +220,26 @@ void PipewireCapture::createPipewireNode() {
 
     pwdata.loop = pw_main_loop_new(nullptr);
     if (!pwdata.loop) {
-        std::println(stderr, "Failed to create PipeWire main loop");
+        logError("Failed to create PipeWire main loop");
         return;
     }
 
     m_pw_context = pw_context_new(pw_main_loop_get_loop(pwdata.loop), nullptr, 0);
     if (!m_pw_context) {
-        std::println(stderr, "Failed to create PipeWire context");
+        logError("Failed to create PipeWire context");
         pw_main_loop_destroy(pwdata.loop);
         return;
     }
 
     m_pw_core = pw_context_connect_fd(m_pw_context, m_pipewire_fd, nullptr, 0);
     if (!m_pw_core) {
-        std::println(stderr, "Failed to connect to PipeWire remote");
+        logError("Failed to connect to PipeWire remote");
         pw_context_destroy(m_pw_context);
         pw_main_loop_destroy(pwdata.loop);
         return;
     }
 
-    std::println("Connected to PipeWire via portal, target node: {}", m_portal_node_id);
+    logInfo("Connected to PipeWire via portal, target node: {}", m_portal_node_id);
 
     pw_properties *props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Video",
@@ -254,7 +255,7 @@ void PipewireCapture::createPipewireNode() {
     );
     
     if (!pwdata.stream) {
-        std::println(stderr, "Failed to create PipeWire stream");
+        logError("Failed to create PipeWire stream");
         return;
     }
     
